@@ -160,6 +160,7 @@ class _ThinkingMetaBoxState extends State<ThinkingMetaBox>
                       badge: 'ACTIONS',
                       summary:
                           '${t.steps.length} ${t.steps.length == 1 ? 'action' : 'actions'}',
+                      maxBodyHeight: 160,
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -199,6 +200,7 @@ class _ThinkingMetaBoxState extends State<ThinkingMetaBox>
                     _SubMetaDropdown(
                       badge: 'REASONING',
                       summary: 'Model thought process',
+                      maxBodyHeight: 160,
                       child: SelectableText(
                         t.thoughtBuffer.trim(),
                         style: const TextStyle(
@@ -234,11 +236,13 @@ class _SubMetaDropdown extends StatefulWidget {
     required this.badge,
     required this.summary,
     required this.child,
+    this.maxBodyHeight,
   });
 
   final String badge;
   final String summary;
   final Widget child;
+  final double? maxBodyHeight;
 
   @override
   State<_SubMetaDropdown> createState() => _SubMetaDropdownState();
@@ -320,12 +324,17 @@ class _SubMetaDropdownState extends State<_SubMetaDropdown> {
             firstChild: const SizedBox.shrink(),
             secondChild: Container(
               width: double.infinity,
+              constraints: widget.maxBodyHeight != null
+                  ? BoxConstraints(maxHeight: widget.maxBodyHeight!)
+                  : null,
               padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
               decoration: const BoxDecoration(
                 color: AndyColors.bgApp,
                 border: Border(top: BorderSide(color: AndyColors.border)),
               ),
-              child: widget.child,
+              child: widget.maxBodyHeight != null
+                  ? SingleChildScrollView(child: widget.child)
+                  : widget.child,
             ),
             crossFadeState:
                 _open ? CrossFadeState.showSecond : CrossFadeState.showFirst,
