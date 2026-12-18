@@ -1,0 +1,1700 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+
+import '../models/chat_models.dart';
+import '../services/acp_client.dart';
+import '../services/app_config.dart';
+import '../services/askpass_server.dart';
+import '../services/chat_history_store.dart';
+import '../services/clipboard_image.dart';
+import '../services/fallback_llm_client.dart';
+import '../services/remote_web_server.dart';
+import '../services/session_state_store.dart';
+import '../services/smart_model_router.dart';
+
+enum BackendMode { antigravity, freellmapi, ollama, offline }
+
+class ChatController extends ChangeNotifier {
+  ChatController({
+    String? initialCwd,
+    AskpassPromptHandler? onAskpassPrompt,
+    VoidCallback? onOpenSetup,
+    SessionStateStore? stateStore,
+  }) : defaultWorkspace = AppConfig.defaults().defaultWorkspace,
+       _cwd = initialCwd ?? AppConfig.defaults().defaultWorkspace,
+       _onAskpassPrompt = onAskpassPrompt,
+       _onOpenSetup = onOpenSetup,
+       _stateStore = stateStore ?? SessionStateStore() {
+    _client = AcpClient(
+      onNotification: _handleNotification,
+      onServerRequest: _handleServerRequest,
+      onDisconnect: _handleDisconnect,
+    );
+  }
+
+  final String defaultWorkspace;
+  late final AcpClient _client;
+  final AskpassPromptHandler? _onAskpassPrompt;
+  final VoidCallback? _onOpenSetup;
+  final SessionStateStore _stateStore;
+  final FallbackLlmClient _fallbackClient = FallbackLlmClient();
+  AskpassServer? _askpassServer;
+
+  String _cwd;
+  String? _sessionId;
+  bool _isOnline = false;
+  BackendMode _backendMode = BackendMode.offline;
+  bool _isConnecting = false;
+  bool _isBusy = false;
+  bool _isReplaying = false;
+  String? _connectionError;
+  String? _lastAppliedModelId;
+  int _contextUsed = 0;
+  int _contextSize = 0;
+  int _autoCompactedAtUsed = 0;
+  bool _isAutoCompacting = false;
+
+  ModelPreset _selectedModel = ModelPreset.autoSmart;
+  String? _lastRoutedSummary;
+
+  final List<ChatMessage> _messages = [];
+  final List<AttachmentItem> _attachments = [];
+  final List<QueuedPrompt> _queuedPrompts = [];
+  final ChatHistoryStore _historyStore = ChatHistoryStore();
+  String _chatId = '${DateTime.now().millisecondsSinceEpoch}';
+  String _chatTitle = 'New Chat';
+  bool _isCustomTitle = false;
+  List<SavedChatSummary> _savedChats = const [];
+  List<SlashCommandItem> _availableCommands = const [
+    SlashCommandItem(name: 'compact', description: 'Summarize context'),
+    SlashCommandItem(name: 'handoff', description: 'Save Girru-style handoff note'),
+    SlashCommandItem(name: 'memory', description: 'Inspect workspace memory files'),
+    SlashCommandItem(name: 'remote', description: 'Show or toggle mobile web remote'),
+    SlashCommandItem(name: 'setup', description: 'Open Andy Setup Wizard'),
+    SlashCommandItem(name: 'plan', description: 'Plan carefully first'),
+    SlashCommandItem(name: 'diff', description: 'View workspace changes'),
+    SlashCommandItem(name: 'model', description: 'Switch model tier'),
+    SlashCommandItem(name: 'goal', description: 'Run until goal finishes'),
+    SlashCommandItem(name: 'boost', description: 'Complex multi-agent mode'),
+  ];
+
+  // Strictly scoped to the active session; cleared on + New Chat or session switch.
+  final Set<String> _sessionAlwaysAllowedRules = {};
+  bool _sessionAllowAll = false;
+  final Map<String, Completer<Map<String, dynamic>>> _pendingPermissions = {};
+
+  Timer? _thinkingTimer;
+  Timer? _fallbackResetTimer;
+  RemoteWebServer? _remoteServer;
+  DateTime? _fallbackUntil;
+  Stopwatch? _thinkingStopwatch;
+  ChatMessage? _activeAssistantMsg;
+  int _msgSeq = 0;
+
+  String get cwd => _cwd;
+  String get workspaceLabel {
+    final home = Platform.environment['HOME'] ?? '';
+    if (home.isNotEmpty && _cwd.startsWith(home)) {
+      final rel = _cwd.substring(home.length);
+      return rel.isEmpty ? '~' : '~$rel';
+    }
+    return p.basename(_cwd);
+  }
+
+  bool get showWorkspacePill => p.normalize(_cwd) != p.normalize(defaultWorkspace);
+  bool get isOnline => _isOnline;
+  BackendMode get backendMode {
+    if (_fallbackUntil != null &&
+        DateTime.now().isBefore(_fallbackUntil!) &&
+        _backendMode != BackendMode.antigravity) {
+      return _backendMode;
+    }
+    return _isOnline
+        ? BackendMode.antigravity
+        : (_backendMode == BackendMode.antigravity
+              ? BackendMode.offline
+              : _backendMode);
+  }
+
+  String get activeBackendLabel => switch (backendMode) {
+    BackendMode.antigravity => 'Antigravity',
+    BackendMode.freellmapi => 'FreeLLMAPI',
+    BackendMode.ollama => 'Ollama 3B',
+    BackendMode.offline => 'Offline',
+  };
+
+  Duration? get fallbackRemaining {
+    if (_fallbackUntil == null) return null;
+    final diff = _fallbackUntil!.difference(DateTime.now());
+    return diff.isNegative ? null : diff;
+  }
+  bool get isConnecting => _isConnecting;
+  bool get isBusy => _isBusy;
+  String? get connectionError => _connectionError;
+  String? get sessionId => _sessionId;
+  ModelPreset get selectedModel => _selectedModel;
+  String? get lastRoutedSummary => _lastRoutedSummary;
+  List<ChatMessage> get messages => List.unmodifiable(_messages);
+  List<AttachmentItem> get attachments => List.unmodifiable(_attachments);
+  List<QueuedPrompt> get queuedPrompts => List.unmodifiable(_queuedPrompts);
+  String get chatId => _chatId;
+  String get chatTitle => _chatTitle;
+  List<SavedChatSummary> get savedChats => List.unmodifiable(_savedChats);
+  List<SlashCommandItem> get availableCommands =>
+      List.unmodifiable(_availableCommands);
+  bool get isRemoteRunning => _remoteServer?.isRunning ?? false;
+  int get remotePort => _remoteServer?.port ?? 47832;
+  String get remoteLocalUrl =>
+      _remoteServer?.localUrl ?? 'http://127.0.0.1:$remotePort/';
+  String? get remoteTailscaleUrl => _remoteServer?.tailscaleUrl;
+
+  Future<void> toggleRemoteServer() async {
+    _remoteServer ??= RemoteWebServer(
+      controller: this,
+      onStateChanged: notifyListeners,
+    );
+    if (_remoteServer!.isRunning) {
+      await _remoteServer!.stop();
+    } else {
+      await _remoteServer!.start();
+    }
+    notifyListeners();
+  }
+
+  Future<void> init() async {
+    unawaited(refreshSavedChats());
+    _remoteServer ??= RemoteWebServer(
+      controller: this,
+      onStateChanged: notifyListeners,
+    );
+    unawaited(_remoteServer!.start());
+    final fallbackState = await _stateStore.getFallbackState();
+    if (fallbackState.until != null &&
+        DateTime.now().isBefore(fallbackState.until!)) {
+      _fallbackUntil = fallbackState.until;
+      _backendMode = fallbackState.mode == BackendMode.ollama.name
+          ? BackendMode.ollama
+          : BackendMode.freellmapi;
+      _scheduleFallbackReset(fallbackState.until!.difference(DateTime.now()));
+    } else if (fallbackState.mode == BackendMode.freellmapi.name) {
+      _backendMode = BackendMode.freellmapi;
+    } else if (fallbackState.mode == BackendMode.ollama.name) {
+      _backendMode = BackendMode.ollama;
+    }
+    final savedSessionId = await _stateStore.getLastSessionId(_cwd);
+    if (savedSessionId != null) {
+      final resumed = await _ensureConnectedAndSession(
+        resumeSessionId: savedSessionId,
+      );
+      if (resumed) return;
+      await _stateStore.setLastSessionId(_cwd, null);
+      _sessionId = null;
+      _messages.clear();
+    }
+    await _ensureConnectedAndSession();
+  }
+
+  Future<bool> _ensureConnectedAndSession({String? resumeSessionId}) async {
+    if (_isConnecting) return false;
+    _isConnecting = true;
+    _connectionError = null;
+    notifyListeners();
+
+    try {
+      final askpassHandler = _onAskpassPrompt;
+      if (_askpassServer == null && askpassHandler != null) {
+        _askpassServer = AskpassServer(onPrompt: askpassHandler);
+        await _askpassServer!.start();
+      }
+      if (!_client.isConnected) {
+        await _client.startAndInitialize(
+          askpassSocketPath: _askpassServer?.socketPath,
+        );
+      }
+      _isOnline = true;
+
+      if (resumeSessionId != null) {
+        _isReplaying = true;
+        _messages.clear();
+        _sessionAlwaysAllowedRules.clear();
+        _sessionAllowAll = false;
+        _cancelPendingPermissions();
+        final res = await _client.loadSession(resumeSessionId, _cwd);
+        _sessionId = res['sessionId'] as String? ?? resumeSessionId;
+        _isReplaying = false;
+      } else if (_sessionId == null) {
+        final res = await _client.newSession(_cwd);
+        _sessionId = res['sessionId'] as String?;
+      }
+
+      if (_sessionId != null) {
+        await _client.setMode(_sessionId!, 'accept-edits');
+        _lastAppliedModelId = null;
+        if (!_selectedModel.isAuto) {
+          await _client.setModel(_sessionId!, _selectedModel.id);
+          _lastAppliedModelId = _selectedModel.id;
+        }
+      }
+
+      if (_messages.isEmpty && resumeSessionId != null) {
+        _addResumedNotice();
+      }
+      _isConnecting = false;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      _isReplaying = false;
+      _isOnline = false;
+      _isConnecting = false;
+      _connectionError = e.toString();
+      notifyListeners();
+      return false;
+    }
+  }
+
+  void _addResumedNotice() {
+    final folderName = p.basename(_cwd);
+    _messages.add(
+      ChatMessage(
+        id: _nextMsgId(),
+        isUser: false,
+        text:
+            '### Session Resumed\nLoaded your previous conversation in **$folderName**.',
+      ),
+    );
+  }
+
+  Future<void> selectModel(ModelPreset preset) async {
+    _selectedModel = preset;
+    if (!preset.isAuto) {
+      _lastRoutedSummary = null;
+      if (_isOnline && _sessionId != null) {
+        try {
+          await _client.setModel(_sessionId!, preset.id);
+          _lastAppliedModelId = preset.id;
+        } catch (_) {}
+      }
+    }
+    notifyListeners();
+  }
+
+  void addAttachment(AttachmentItem item) {
+    final duplicate = _attachments.any((a) => a.path == item.path && a.name == item.name);
+    if (duplicate) return;
+    _attachments.add(item);
+    notifyListeners();
+  }
+
+  Future<bool> pasteClipboardImage() async {
+    final imgPath = await ClipboardImageService.saveClipboardImage();
+    if (imgPath == null) return false;
+    addAttachment(
+      AttachmentItem(
+        category: AttachmentCategory.img,
+        name: p.basename(imgPath),
+        path: imgPath,
+      ),
+    );
+    return true;
+  }
+
+  void removeAttachmentAt(int index) {
+    if (index < 0 || index >= _attachments.length) return;
+    _attachments.removeAt(index);
+    notifyListeners();
+  }
+
+  void removeQueuedPrompt(int index) {
+    if (index < 0 || index >= _queuedPrompts.length) return;
+    _queuedPrompts.removeAt(index);
+    notifyListeners();
+  }
+
+  Future<void> refreshSavedChats() async {
+    _savedChats = await _historyStore.listChats();
+    notifyListeners();
+  }
+
+  Future<void> _saveCurrentChat() async {
+    if (_messages.isEmpty) return;
+    if (!_isCustomTitle) {
+      _chatTitle = SmartChatNamer.generateTitle(_messages, cwd: _cwd);
+    }
+    await _historyStore.saveChat(
+      SavedChatRecord(
+        id: _chatId,
+        title: _chatTitle,
+        cwd: _cwd,
+        updatedAt: DateTime.now(),
+        messages: List.of(_messages),
+        sessionId: _sessionId,
+        isCustomTitle: _isCustomTitle,
+      ),
+    );
+    await refreshSavedChats();
+  }
+
+  Future<void> loadSavedChat(String id) async {
+    final rec = await _historyStore.loadChat(id);
+    if (rec == null) return;
+    if (_isBusy && _sessionId != null) {
+      _client.cancelSession(_sessionId!);
+    }
+    _stopBusyState();
+    _cancelPendingPermissions();
+    _queuedPrompts.clear();
+    _attachments.clear();
+
+    _chatId = rec.id;
+    _chatTitle = rec.title;
+    _isCustomTitle = rec.isCustomTitle;
+    if (rec.cwd.isNotEmpty && await Directory(rec.cwd).exists()) {
+      _cwd = rec.cwd;
+    }
+    _messages
+      ..clear()
+      ..addAll(rec.messages);
+    _sessionId = rec.sessionId;
+    notifyListeners();
+
+    if (rec.sessionId != null && _isOnline) {
+      await _stateStore.setLastSessionId(_cwd, rec.sessionId);
+    }
+  }
+
+  Future<void> renameSavedChat(String id, String newTitle) async {
+    final trimmed = newTitle.trim();
+    if (trimmed.isEmpty) return;
+    if (id == _chatId) {
+      _chatTitle = trimmed;
+      _isCustomTitle = true;
+      notifyListeners();
+    }
+    await _historyStore.renameChat(id, trimmed);
+    await refreshSavedChats();
+  }
+
+  Future<void> deleteSavedChat(String id) async {
+    await _historyStore.deleteChat(id);
+    if (id == _chatId) {
+      await newChat();
+      return;
+    }
+    await refreshSavedChats();
+  }
+
+  Future<void> editAndResend(String messageId, String newText) async {
+    if (_isBusy) return;
+    final idx = _messages.indexWhere((m) => m.id == messageId && m.isUser);
+    if (idx < 0) return;
+    final oldAttachments = List<AttachmentItem>.of(_messages[idx].attachments);
+    _messages.removeRange(idx, _messages.length);
+    _attachments
+      ..clear()
+      ..addAll(oldAttachments);
+    notifyListeners();
+    await sendPrompt(newText);
+  }
+
+  Future<void> regenerateFrom(String assistantMessageId) async {
+    if (_isBusy) return;
+    final idx = _messages.indexWhere(
+      (m) => m.id == assistantMessageId && !m.isUser,
+    );
+    if (idx < 0) return;
+    int userIdx = -1;
+    for (int i = idx - 1; i >= 0; i--) {
+      if (_messages[i].isUser) {
+        userIdx = i;
+        break;
+      }
+    }
+    if (userIdx < 0) return;
+    final promptText = _messages[userIdx].text;
+    final oldAttachments = List<AttachmentItem>.of(_messages[userIdx].attachments);
+    _messages.removeRange(userIdx, _messages.length);
+    _attachments
+      ..clear()
+      ..addAll(oldAttachments);
+    notifyListeners();
+    await sendPrompt(promptText);
+  }
+
+  Future<void> newChat() async {
+    if (_isBusy && _sessionId != null) {
+      _client.cancelSession(_sessionId!);
+    }
+    _stopBusyState();
+    _cancelPendingPermissions();
+    _sessionAlwaysAllowedRules.clear();
+    _sessionAllowAll = false;
+    _forgetSudoCredentials();
+    _attachments.clear();
+    _queuedPrompts.clear();
+    _messages.clear();
+    _chatId = '${DateTime.now().millisecondsSinceEpoch}';
+    _chatTitle = 'New Chat';
+    _isCustomTitle = false;
+    _sessionId = null;
+    _lastAppliedModelId = null;
+    _lastRoutedSummary = null;
+    _contextUsed = 0;
+    _contextSize = 0;
+    _autoCompactedAtUsed = 0;
+    await _stateStore.setLastSessionId(_cwd, null);
+    notifyListeners();
+    await _ensureConnectedAndSession();
+  }
+
+  Future<void> resumeLast() async {
+    if (_isBusy && _sessionId != null) {
+      _client.cancelSession(_sessionId!);
+    }
+    _stopBusyState();
+    _cancelPendingPermissions();
+    _sessionAlwaysAllowedRules.clear();
+    _sessionAllowAll = false;
+    _forgetSudoCredentials();
+    _attachments.clear();
+
+    try {
+      if (!_client.isConnected) {
+        final askpassHandler = _onAskpassPrompt;
+        if (_askpassServer == null && askpassHandler != null) {
+          _askpassServer = AskpassServer(onPrompt: askpassHandler);
+          await _askpassServer!.start();
+        }
+        await _client.startAndInitialize(
+          askpassSocketPath: _askpassServer?.socketPath,
+        );
+        _isOnline = true;
+      }
+      final sessions = await _client.listSessions(cwd: _cwd);
+      SessionSummary? target;
+      for (final s in sessions) {
+        if (s.sessionId != _sessionId &&
+            s.title.trim().isNotEmpty &&
+            s.title != 'New Conversation') {
+          target = s;
+          break;
+        }
+      }
+      target ??= sessions.where((s) => s.sessionId != _sessionId).isNotEmpty
+          ? sessions.firstWhere((s) => s.sessionId != _sessionId)
+          : (sessions.isNotEmpty ? sessions.first : null);
+      if (target == null) {
+        _messages.add(
+          ChatMessage(
+            id: _nextMsgId(),
+            isUser: false,
+            text: 'No previous saved sessions found for **$workspaceLabel**.',
+          ),
+        );
+        notifyListeners();
+        return;
+      }
+      await _stateStore.setLastSessionId(_cwd, target.sessionId);
+      await _ensureConnectedAndSession(resumeSessionId: target.sessionId);
+    } catch (e) {
+      _isOnline = false;
+      _messages.add(
+        ChatMessage(
+          id: _nextMsgId(),
+          isUser: false,
+          text: 'Could not resume last session: `$e`',
+        ),
+      );
+      notifyListeners();
+    }
+  }
+
+  Future<void> changeWorkspace(String newCwd) async {
+    final normalized = p.normalize(newCwd);
+    if (normalized == p.normalize(_cwd)) return;
+    if (!await Directory(normalized).exists()) return;
+    _cwd = normalized;
+    await newChat();
+  }
+
+  Future<void> sendPrompt(String rawInput, {String? sourceLabel}) async {
+    final text = rawInput.trim();
+    if (text.isEmpty && _attachments.isEmpty) return;
+
+    if (text == '/setup') {
+      _onOpenSetup?.call();
+      return;
+    }
+
+    if (_isBusy) {
+      _queuedPrompts.add(
+        QueuedPrompt(
+          text: text,
+          attachments: List.of(_attachments),
+        ),
+      );
+      _attachments.clear();
+      notifyListeners();
+      return;
+    }
+
+    if (text.toLowerCase().startsWith('/remote')) {
+      final arg = text.substring(7).trim().toLowerCase();
+      _remoteServer ??= RemoteWebServer(
+        controller: this,
+        onStateChanged: notifyListeners,
+      );
+      if (arg == 'off') {
+        await _remoteServer!.stop();
+      } else if (arg == 'on' || !_remoteServer!.isRunning) {
+        await _remoteServer!.start();
+      }
+      _messages.add(ChatMessage(id: _nextMsgId(), isUser: true, text: text));
+      final running = _remoteServer!.isRunning;
+      _messages.add(
+        ChatMessage(
+          id: _nextMsgId(),
+          isUser: false,
+          text: running
+              ? 'Remote Web UI is **active** on port `${_remoteServer!.port}`.\n\n- Local URL: `${_remoteServer!.localUrl}`${_remoteServer!.tailscaleUrl != null ? '\n- Tailscale URL: `${_remoteServer!.tailscaleUrl}`' : ''}\n- Quick Cloudflare tunnel: `cloudflared tunnel --url http://127.0.0.1:${_remoteServer!.port}`'
+              : 'Remote Web UI is **stopped**. Run `/remote on` to start it.',
+        ),
+      );
+      notifyListeners();
+      return;
+    }
+
+    // Local quick command: /model <tier>
+    if (text.toLowerCase().startsWith('/model')) {
+      final arg = text.substring(6).trim().toLowerCase();
+      if (arg.isNotEmpty) {
+        final match = ModelPreset.presets.where(
+          (m) =>
+              m.id.toLowerCase().contains(arg) ||
+              m.label.toLowerCase().contains(arg),
+        );
+        if (match.isNotEmpty) {
+          await selectModel(match.first);
+          _messages.add(
+            ChatMessage(id: _nextMsgId(), isUser: true, text: text),
+          );
+          _messages.add(
+            ChatMessage(
+              id: _nextMsgId(),
+              isUser: false,
+              text: 'Switched model to **${match.first.label}**.',
+            ),
+          );
+          notifyListeners();
+          return;
+        }
+      }
+    }
+
+    if (text.toLowerCase() == '/clear' || text.toLowerCase() == '/new') {
+      await newChat();
+      return;
+    }
+
+    if (text.toLowerCase() == '/handoff') {
+      await _runLocalHandoff();
+      return;
+    }
+
+    if (text.toLowerCase() == '/memory') {
+      await _runLocalMemoryList();
+      return;
+    }
+
+    final currentAttachments = List<AttachmentItem>.from(_attachments);
+    _attachments.clear();
+
+    _messages.add(
+      ChatMessage(
+        id: _nextMsgId(),
+        isUser: true,
+        text: text,
+        attachments: currentAttachments,
+      ),
+    );
+
+    if (_fallbackUntil != null && DateTime.now().isAfter(_fallbackUntil!)) {
+      _fallbackUntil = null;
+      _fallbackResetTimer?.cancel();
+      if (_backendMode != BackendMode.antigravity) {
+        _backendMode = BackendMode.antigravity;
+      }
+    }
+
+    if (backendMode != BackendMode.antigravity) {
+      await _sendViaFallback(
+        text,
+        currentAttachments,
+        reason: 'Fallback active until reset',
+      );
+      return;
+    }
+
+    if (!_isOnline || _sessionId == null) {
+      notifyListeners();
+      final ok = await _ensureConnectedAndSession();
+      if (!ok || _sessionId == null) {
+        _scheduleFallbackReset(const Duration(minutes: 2));
+        await _sendViaFallback(
+          text,
+          currentAttachments,
+          reason: 'Antigravity offline',
+        );
+        return;
+      }
+    }
+
+    await _stateStore.setLastSessionId(_cwd, _sessionId);
+
+    if (text.toLowerCase() == '/diff' &&
+        !_availableCommands.any((c) => c.name == 'diff')) {
+      await _runLocalDiff();
+      return;
+    }
+
+    String activeModelId = _selectedModel.id;
+    String modelDisplay = _selectedModel.label;
+
+    if (_selectedModel.isAuto) {
+      final decision = SmartModelRouter.route(
+        prompt: text,
+        attachments: currentAttachments,
+      );
+      activeModelId = decision.modelId;
+      _lastRoutedSummary = decision.tierLabel;
+      modelDisplay = 'Auto (${decision.tierLabel})';
+    }
+
+    if (activeModelId != _lastAppliedModelId) {
+      try {
+        await _client.setModel(_sessionId!, activeModelId);
+        _lastAppliedModelId = activeModelId;
+      } catch (_) {}
+    }
+
+    final assistantMsg = ChatMessage(
+      id: _nextMsgId(),
+      isUser: false,
+      isStreaming: true,
+      modelLabel: modelDisplay,
+      thinking: ThinkingState(
+        isLive: true,
+        phaseLabel: 'Analyzing prompt...',
+        steps: [
+          'Selected $modelDisplay',
+          if (currentAttachments.isNotEmpty)
+            'Prepared ${currentAttachments.length} attachment(s)',
+        ],
+      ),
+    );
+    _activeAssistantMsg = assistantMsg;
+    _messages.add(assistantMsg);
+    _startBusyState(assistantMsg);
+    notifyListeners();
+
+    try {
+      final isSlashCommand = text.startsWith('/') && currentAttachments.isEmpty;
+      final taggedPrompt = isSlashCommand
+          ? text
+          : '[Client: ${sourceLabel ?? 'Andy Desktop'}]\n$text';
+      final blocks = await _buildPromptBlocks(taggedPrompt, currentAttachments);
+      await _client.sendPrompt(_sessionId!, blocks);
+      if (FallbackLlmClient.isQuotaBannerText(assistantMsg.text)) {
+        final bannerText = assistantMsg.text;
+        assistantMsg.text = '';
+        _scheduleFallbackReset(_parseResetCooldown(bannerText));
+        await _sendViaFallback(
+          text,
+          currentAttachments,
+          existingAssistantMsg: assistantMsg,
+          reason: 'Antigravity quota reached',
+        );
+        return;
+      }
+      _finishAssistantTurn(assistantMsg);
+    } catch (e) {
+      if (FallbackLlmClient.isQuotaOrConnectionError(e) &&
+          (assistantMsg.text.isEmpty ||
+              FallbackLlmClient.isQuotaBannerText(assistantMsg.text))) {
+        assistantMsg.text = '';
+        _scheduleFallbackReset(_parseResetCooldown(e));
+        await _sendViaFallback(
+          text,
+          currentAttachments,
+          existingAssistantMsg: assistantMsg,
+          reason: 'Antigravity quota/connection limit',
+        );
+        return;
+      }
+      if (_isBusy) {
+        if (assistantMsg.text.isEmpty) {
+          assistantMsg.text = 'Request failed: `$e`';
+        } else {
+          assistantMsg.text += '\n\n*Error: $e*';
+        }
+      }
+      _finishAssistantTurn(assistantMsg);
+    }
+  }
+
+  Future<void> _sendViaFallback(
+    String text,
+    List<AttachmentItem> currentAttachments, {
+    ChatMessage? existingAssistantMsg,
+    required String reason,
+  }) async {
+    final assistantMsg =
+        existingAssistantMsg ??
+        ChatMessage(
+          id: _nextMsgId(),
+          isUser: false,
+          isStreaming: true,
+          modelLabel: 'Fallback (FreeLLMAPI / Ollama)',
+          thinking: ThinkingState(
+            isLive: true,
+            phaseLabel: 'Routing to fallback...',
+            steps: [reason],
+          ),
+        );
+
+    if (existingAssistantMsg == null) {
+      _activeAssistantMsg = assistantMsg;
+      _messages.add(assistantMsg);
+      _startBusyState(assistantMsg);
+    } else {
+      assistantMsg.thinking = ThinkingState(
+        isLive: true,
+        phaseLabel: 'Routing to fallback...',
+        steps: [...assistantMsg.thinking?.steps ?? const [], reason],
+      );
+    }
+    notifyListeners();
+
+    try {
+      final sysPrompt = await _buildFallbackSystemPrompt();
+      final history = <FallbackMessage>[
+        FallbackMessage(role: 'system', content: sysPrompt),
+      ];
+      final recent = _messages
+          .where((m) => m != assistantMsg && m.text.trim().isNotEmpty)
+          .toList();
+      final startIdx = recent.length > 12 ? recent.length - 12 : 0;
+      for (final m in recent.sublist(startIdx)) {
+        history.add(
+          FallbackMessage(
+            role: m.isUser ? 'user' : 'assistant',
+            content: m.text,
+          ),
+        );
+      }
+
+      final provider = await _fallbackClient.streamChat(
+        messages: history,
+        preferredProvider: _backendMode == BackendMode.ollama
+            ? FallbackProvider.ollama
+            : FallbackProvider.freellmapi,
+        onChunk: (chunk) {
+          assistantMsg.text += chunk;
+          notifyListeners();
+        },
+      );
+
+      _backendMode = provider == FallbackProvider.freellmapi
+          ? BackendMode.freellmapi
+          : BackendMode.ollama;
+    } catch (e) {
+      _backendMode = BackendMode.offline;
+      if (assistantMsg.text.isEmpty) {
+        assistantMsg.text = 'Fallback failed: `$e`';
+      } else {
+        assistantMsg.text += '\n\n*Fallback error: $e*';
+      }
+    }
+
+    _finishAssistantTurn(assistantMsg);
+  }
+
+  static Duration _parseResetCooldown(Object error) {
+    final msg = error.toString().toLowerCase();
+    final hmsMatch = RegExp(
+      r'(\d+)\s*h(?:\s*(\d+)\s*m)?(?:\s*(\d+)\s*s)?',
+    ).firstMatch(msg);
+    if (hmsMatch != null) {
+      final hours = int.tryParse(hmsMatch.group(1) ?? '') ?? 0;
+      final mins = int.tryParse(hmsMatch.group(2) ?? '') ?? 0;
+      final secs = int.tryParse(hmsMatch.group(3) ?? '') ?? 0;
+      final totalSecs = (hours * 3600) + (mins * 60) + secs;
+      if (totalSecs > 0) {
+        return Duration(seconds: totalSecs.clamp(30, 14 * 24 * 3600));
+      }
+    }
+    final secMatch = RegExp(
+      r'(?:retry|reset|wait)[^0-9]*(\d+)\s*s',
+    ).firstMatch(msg);
+    if (secMatch != null) {
+      final secs = int.tryParse(secMatch.group(1) ?? '') ?? 300;
+      return Duration(seconds: secs.clamp(30, 14 * 24 * 3600));
+    }
+    final minMatch = RegExp(r'(\d+)\s*min').firstMatch(msg);
+    if (minMatch != null) {
+      final mins = int.tryParse(minMatch.group(1) ?? '') ?? 5;
+      return Duration(minutes: mins.clamp(1, 14 * 24 * 60));
+    }
+    return const Duration(minutes: 5);
+  }
+
+  void _scheduleFallbackReset(Duration cooldown) {
+    _fallbackResetTimer?.cancel();
+    _fallbackUntil = DateTime.now().add(cooldown);
+    if (_backendMode == BackendMode.antigravity) {
+      _backendMode = BackendMode.freellmapi;
+    }
+    unawaited(
+      _stateStore.setFallbackState(
+        mode: _backendMode.name,
+        until: _fallbackUntil,
+      ),
+    );
+    _fallbackResetTimer = Timer(cooldown, () {
+      unawaited(switchBackToPrimary(auto: true));
+    });
+  }
+
+  Future<void> setBackendMode(BackendMode mode) async {
+    if (mode == BackendMode.antigravity) {
+      await switchBackToPrimary();
+      return;
+    }
+    if (mode != BackendMode.freellmapi && mode != BackendMode.ollama) return;
+    _fallbackResetTimer?.cancel();
+    _fallbackUntil = null;
+    _backendMode = mode;
+    await _stateStore.setFallbackState(mode: mode.name, until: null);
+    notifyListeners();
+  }
+
+  Future<void> switchBackToPrimary({bool auto = false}) async {
+    _fallbackResetTimer?.cancel();
+    _fallbackUntil = null;
+    await _stateStore.setFallbackState(mode: null, until: null);
+    final ok = await _ensureConnectedAndSession();
+    if (ok && _sessionId != null) {
+      _backendMode = BackendMode.antigravity;
+      notifyListeners();
+    } else if (!auto) {
+      notifyListeners();
+    }
+  }
+
+  Future<String> _buildFallbackSystemPrompt() async {
+    final buf = StringBuffer()
+      ..writeln('You are Andy, a concise, practical coding assistant.')
+      ..writeln('Workspace: $_cwd');
+    final geminiFile = File(p.join(_cwd, 'GEMINI.md'));
+    if (await geminiFile.exists()) {
+      try {
+        final content = await geminiFile.readAsString();
+        final snippet =
+            content.length > 1500 ? content.substring(0, 1500) : content;
+        buf.writeln('\nWorkspace rules summary:\n$snippet');
+      } catch (_) {}
+    }
+    return buf.toString();
+  }
+
+  Future<void> _runLocalHandoff() async {
+    _messages.add(ChatMessage(id: _nextMsgId(), isUser: true, text: '/handoff'));
+    final gitRes = await Process.run('git', [
+      'status',
+      '--short',
+    ], workingDirectory: _cwd);
+    final filesTouched = (gitRes.stdout as String).trim();
+    final recentUser = _messages
+        .where((m) => m.isUser && m.text != '/handoff')
+        .map((m) => '- ${m.text.replaceAll('\n', ' ')}')
+        .take(5)
+        .join('\n');
+
+    final handoff = StringBuffer()
+      ..writeln('## Handoff Note')
+      ..writeln('**Done:**')
+      ..writeln(recentUser.isEmpty ? '- (No prior prompts)' : recentUser)
+      ..writeln('\n**Left / Next:**')
+      ..writeln('- Continue active task in `$_cwd`')
+      ..writeln('\n**Blockers:**')
+      ..writeln('- None recorded')
+      ..writeln('\n**Files touched:**')
+      ..writeln(
+        filesTouched.isEmpty ? '- Clean working tree' : '```\n$filesTouched\n```',
+      )
+      ..writeln('\n**Open questions:**')
+      ..writeln('- None');
+
+    final home = Platform.environment['HOME'] ?? '';
+    if (home.isNotEmpty) {
+      final dir = Directory(p.join(home, '.local/state/andy'));
+      if (!await dir.exists()) await dir.create(recursive: true);
+      await File(p.join(dir.path, 'last_handoff.md'))
+          .writeAsString(handoff.toString());
+    }
+
+    _messages.add(
+      ChatMessage(
+        id: _nextMsgId(),
+        isUser: false,
+        text: '${handoff.toString()}\n\n*Saved to `~/.local/state/andy/last_handoff.md`*',
+      ),
+    );
+    notifyListeners();
+  }
+
+  Future<void> _runLocalMemoryList() async {
+    _messages.add(ChatMessage(id: _nextMsgId(), isUser: true, text: '/memory'));
+    final memDir = Directory(p.join(_cwd, 'memory'));
+    if (!await memDir.exists()) {
+      _messages.add(
+        ChatMessage(
+          id: _nextMsgId(),
+          isUser: false,
+          text: 'No `memory/` directory found in `$_cwd`.',
+        ),
+      );
+      notifyListeners();
+      return;
+    }
+
+    final files = await memDir
+        .list()
+        .where((e) => e is File && e.path.endsWith('.md'))
+        .cast<File>()
+        .toList();
+    files.sort((a, b) => a.path.compareTo(b.path));
+    final lines = files.map((f) {
+      final name = p.basename(f.path);
+      final kb = (f.lengthSync() / 1024).toStringAsFixed(1);
+      return '- `$name` ($kb KB)';
+    }).join('\n');
+
+    _messages.add(
+      ChatMessage(
+        id: _nextMsgId(),
+        isUser: false,
+        text: files.isEmpty
+            ? 'No `.md` files in `memory/`.'
+            : '**Workspace Memory Files:**\n$lines',
+      ),
+    );
+    notifyListeners();
+  }
+
+  Future<void> _runLocalDiff() async {
+    final assistantMsg = ChatMessage(
+      id: _nextMsgId(),
+      isUser: false,
+      isStreaming: true,
+      thinking: ThinkingState(isLive: true, phaseLabel: 'Checking git diff...'),
+    );
+    _messages.add(assistantMsg);
+    _startBusyState(assistantMsg);
+    notifyListeners();
+
+    try {
+      final statusRes = await Process.run('git', [
+        'status',
+        '--short',
+      ], workingDirectory: _cwd);
+      final diffRes = await Process.run('git', [
+        'diff',
+        '--stat',
+      ], workingDirectory: _cwd);
+      final statusOut = (statusRes.stdout as String).trim();
+      final diffOut = (diffRes.stdout as String).trim();
+      if (statusRes.exitCode != 0) {
+        assistantMsg.text =
+            'No Git repository detected in `$workspaceLabel`.';
+      } else if (statusOut.isEmpty && diffOut.isEmpty) {
+        assistantMsg.text =
+            '### Workspace Clean\nNo uncommitted changes in `$workspaceLabel`.';
+      } else {
+        assistantMsg.text =
+            '### Workspace Changes\n```text\n${statusOut.isEmpty ? diffOut : '$statusOut\n\n$diffOut'}\n```';
+      }
+    } catch (e) {
+      assistantMsg.text = 'Could not check diff: `$e`';
+    }
+    _finishAssistantTurn(assistantMsg);
+  }
+
+  Future<List<Map<String, dynamic>>> _buildPromptBlocks(
+    String text,
+    List<AttachmentItem> items,
+  ) async {
+    final blocks = <Map<String, dynamic>>[];
+    final attachmentNotes = <String>[];
+
+    for (final item in items) {
+      if (item.isImage) {
+        try {
+          final bytes = item.bytes ?? await File(item.path).readAsBytes();
+          final mime = item.mimeType ?? _guessImageMime(item.name);
+          blocks.add({
+            'type': 'image',
+            'data': base64Encode(bytes),
+            'mimeType': mime,
+          });
+          attachmentNotes.add('Attached image: `${item.path}`');
+        } catch (_) {
+          attachmentNotes.add('Attached image path: `${item.path}`');
+        }
+      } else {
+        final file = File(item.path);
+        final rel = p.isWithin(_cwd, item.path)
+            ? p.relative(item.path, from: _cwd)
+            : item.path;
+        if (await file.exists()) {
+          final size = await file.length();
+          if (size <= 64 * 1024 && _looksLikeText(item.name)) {
+            try {
+              final content = await file.readAsString();
+              attachmentNotes.add(
+                'Attached file `$rel`:\n```\n$content\n```',
+              );
+              continue;
+            } catch (_) {}
+          }
+        }
+        attachmentNotes.add('Attached file: `$rel`');
+      }
+    }
+
+    final combined = [
+      if (attachmentNotes.isNotEmpty) attachmentNotes.join('\n\n'),
+      if (text.isNotEmpty) text else 'Please inspect the attached item(s).',
+    ].join('\n\n');
+
+    blocks.insert(0, {'type': 'text', 'text': combined});
+    return blocks;
+  }
+
+  String _guessImageMime(String name) {
+    final ext = p.extension(name).toLowerCase();
+    return switch (ext) {
+      '.jpg' || '.jpeg' => 'image/jpeg',
+      '.webp' => 'image/webp',
+      '.gif' => 'image/gif',
+      _ => 'image/png',
+    };
+  }
+
+  bool _looksLikeText(String name) {
+    final ext = p.extension(name).toLowerCase();
+    const textExts = {
+      '.dart', '.py', '.js', '.ts', '.tsx', '.jsx', '.json', '.yaml', '.yml',
+      '.md', '.txt', '.csv', '.sh', '.bash', '.zsh', '.html', '.css', '.xml',
+      '.cc', '.cpp', '.c', '.h', '.hpp', '.java', '.kt', '.go', '.rs', '.toml',
+      '.ini', '.conf', '.env',
+    };
+    return textExts.contains(ext);
+  }
+
+  void stopGeneration() {
+    if (!_isBusy) return;
+    if (_sessionId != null) {
+      _client.cancelSession(_sessionId!);
+    }
+    _cancelPendingPermissions();
+    if (_activeAssistantMsg != null) {
+      _finishAssistantTurn(_activeAssistantMsg!);
+    } else {
+      _stopBusyState();
+      notifyListeners();
+    }
+  }
+
+  void resolvePermission(
+    PermissionRequestItem req, {
+    required bool allow,
+    required bool alwaysForSession,
+    bool allowAllForSession = false,
+  }) {
+    if (req.isResolved) return;
+
+    if (allow && allowAllForSession) {
+      _sessionAllowAll = true;
+    } else if (allow && alwaysForSession && req.ruleKey.isNotEmpty) {
+      _sessionAlwaysAllowedRules.add(req.ruleKey);
+    }
+
+    final option = _pickOption(req.options, allow: allow);
+    req.isResolved = true;
+    req.decisionText = allow
+        ? (allowAllForSession
+              ? 'Allowed all prompts (this chat)'
+              : alwaysForSession
+              ? 'Always allowed for ${req.ruleLabel} (this session)'
+              : 'Allowed once')
+        : 'Denied';
+
+    final completer = _pendingPermissions.remove(req.toolCallId);
+    if (completer != null && !completer.isCompleted) {
+      completer.complete({
+        'outcome': {
+          'outcome': 'selected',
+          'optionId': option.optionId,
+        },
+      });
+    }
+    notifyListeners();
+  }
+
+  PermissionOptionItem _pickOption(
+    List<PermissionOptionItem> options, {
+    required bool allow,
+  }) {
+    if (allow) {
+      return options.firstWhere(
+        (o) => o.kind.contains('allow') || o.optionId == 'allow',
+        orElse: () => options.isNotEmpty
+            ? options.first
+            : const PermissionOptionItem(
+                optionId: 'allow',
+                name: 'Allow',
+                kind: 'allow_once',
+              ),
+      );
+    }
+    return options.firstWhere(
+      (o) => o.kind.contains('reject') || o.kind.contains('deny') || o.optionId == 'deny',
+      orElse: () => options.isNotEmpty
+          ? options.last
+          : const PermissionOptionItem(
+              optionId: 'deny',
+              name: 'Deny',
+              kind: 'reject_once',
+            ),
+    );
+  }
+
+  void _startBusyState(ChatMessage msg) {
+    _isBusy = true;
+    _thinkingStopwatch = Stopwatch()..start();
+    _thinkingTimer?.cancel();
+    _thinkingTimer = Timer.periodic(const Duration(milliseconds: 100), (_) {
+      final thinking = msg.thinking;
+      if (thinking != null && thinking.isLive && _thinkingStopwatch != null) {
+        thinking.elapsedSeconds =
+            _thinkingStopwatch!.elapsedMilliseconds / 1000.0;
+        notifyListeners();
+      }
+    });
+  }
+
+  void _stopBusyState() {
+    _isBusy = false;
+    _thinkingTimer?.cancel();
+    _thinkingTimer = null;
+    _thinkingStopwatch?.stop();
+    _thinkingStopwatch = null;
+  }
+
+  void _finishAssistantTurn(
+    ChatMessage msg, {
+    bool triggerAutoCompact = true,
+  }) {
+    if (msg.thinking != null) {
+      if (_thinkingStopwatch != null) {
+        msg.thinking!.elapsedSeconds =
+            _thinkingStopwatch!.elapsedMilliseconds / 1000.0;
+      }
+      msg.thinking!.isLive = false;
+    }
+    msg.isStreaming = false;
+    if (_activeAssistantMsg == msg) {
+      _activeAssistantMsg = null;
+    }
+    _stopBusyState();
+    if (!_isCustomTitle && _messages.isNotEmpty) {
+      _chatTitle = SmartChatNamer.generateTitle(_messages, cwd: _cwd);
+    }
+    unawaited(_saveCurrentChat());
+    notifyListeners();
+
+    if (triggerAutoCompact && shouldAutoCompact()) {
+      unawaited(_runAutoCompact());
+      return;
+    }
+    if (_queuedPrompts.isNotEmpty) {
+      final next = _queuedPrompts.removeAt(0);
+      _attachments
+        ..clear()
+        ..addAll(next.attachments);
+      unawaited(sendPrompt(next.text));
+    }
+  }
+
+  @visibleForTesting
+  void updateContextUsageForTest(int used, int size) {
+    _contextUsed = used;
+    _contextSize = size;
+  }
+
+  @visibleForTesting
+  bool shouldAutoCompact() {
+    if (_isAutoCompacting || !isOnline || sessionId == null) return false;
+    if (_contextSize <= 0) return false;
+    final ratio = _contextUsed / _contextSize;
+    if (ratio < 0.70) return false;
+    final cooldownDelta = (_contextSize * 0.10).round();
+    return _autoCompactedAtUsed == 0 ||
+        _contextUsed >= (_autoCompactedAtUsed + cooldownDelta);
+  }
+
+  Future<void> _runAutoCompact() async {
+    if (_sessionId == null || _isBusy || _isAutoCompacting) return;
+    _isAutoCompacting = true;
+    _autoCompactedAtUsed = _contextUsed;
+
+    final compactMsg = ChatMessage(
+      id: _nextMsgId(),
+      isUser: false,
+      isStreaming: true,
+      modelLabel: 'Auto-Compact',
+      thinking: ThinkingState(
+        isLive: true,
+        phaseLabel: 'Auto-compacting context...',
+      ),
+    );
+    _activeAssistantMsg = compactMsg;
+    _messages.add(compactMsg);
+    _startBusyState(compactMsg);
+    notifyListeners();
+
+    try {
+      await _client.sendPrompt(_sessionId!, const [
+        {'type': 'text', 'text': '/compact'},
+      ]);
+    } catch (e) {
+      if (compactMsg.text.isEmpty) {
+        compactMsg.text = 'Auto-compact skipped: `$e`';
+      }
+    } finally {
+      _isAutoCompacting = false;
+      _finishAssistantTurn(compactMsg, triggerAutoCompact: false);
+    }
+  }
+
+  void _forgetSudoCredentials() {
+    if (_askpassServer == null) return;
+    try {
+      Process.runSync('sudo', const ['-k']);
+    } catch (_) {}
+  }
+
+  void _cancelPendingPermissions() {
+    if (_pendingPermissions.isEmpty) return;
+    final copy = Map<String, Completer<Map<String, dynamic>>>.from(
+      _pendingPermissions,
+    );
+    _pendingPermissions.clear();
+    for (final completer in copy.values) {
+      if (!completer.isCompleted) {
+        completer.complete({
+          'outcome': {'outcome': 'cancelled'},
+        });
+      }
+    }
+    for (final msg in _messages) {
+      for (final req in msg.permissionRequests) {
+        if (!req.isResolved) {
+          req.isResolved = true;
+          req.decisionText = 'Cancelled';
+        }
+      }
+    }
+  }
+
+  Future<Map<String, dynamic>> _handleServerRequest(
+    Object id,
+    String method,
+    Map<String, dynamic> params,
+  ) async {
+    if (method != 'session/request_permission') {
+      throw AcpException('Unsupported client method: $method', code: -32601);
+    }
+
+    final toolCall = params['toolCall'] is Map<String, dynamic>
+        ? params['toolCall'] as Map<String, dynamic>
+        : <String, dynamic>{};
+    final toolCallId =
+        toolCall['toolCallId'] as String? ?? 'perm_${_nextMsgId()}';
+    final name = toolCall['name'] as String? ?? 'tool';
+    final title = toolCall['title'] as String? ?? name;
+    final rawInput = toolCall['rawInput'] is Map<String, dynamic>
+        ? toolCall['rawInput'] as Map<String, dynamic>
+        : <String, dynamic>{};
+
+    final rawOptions = params['options'] as List<dynamic>? ?? const [];
+    final options = rawOptions.whereType<Map<String, dynamic>>().map((o) {
+      return PermissionOptionItem(
+        optionId: o['optionId'] as String? ?? 'allow',
+        name: o['name'] as String? ?? 'Allow',
+        kind: o['kind'] as String? ?? 'allow_once',
+      );
+    }).toList();
+
+    final cmdLine =
+        (rawInput['CommandLine'] ?? rawInput['command'] ?? title).toString();
+    final (ruleKey, ruleLabel) = _derivePermissionRule(name, cmdLine);
+
+    if (_sessionAllowAll || _sessionAlwaysAllowedRules.contains(ruleKey)) {
+      final allowOpt = _pickOption(options, allow: true);
+      return {
+        'outcome': {
+          'outcome': 'selected',
+          'optionId': allowOpt.optionId,
+        },
+      };
+    }
+
+    final reqItem = PermissionRequestItem(
+      rpcId: id,
+      toolCallId: toolCallId,
+      title: _formatPermissionTitle(name, rawInput),
+      commandSummary: cmdLine,
+      ruleKey: ruleKey,
+      ruleLabel: ruleLabel,
+      options: options,
+    );
+
+    final targetMsg = _ensureActiveAssistantMessage();
+    targetMsg.permissionRequests.add(reqItem);
+    if (targetMsg.thinking != null) {
+      targetMsg.thinking!.phaseLabel = 'Waiting for permission...';
+    }
+    notifyListeners();
+
+    final completer = Completer<Map<String, dynamic>>();
+    _pendingPermissions[toolCallId] = completer;
+    return completer.future;
+  }
+
+  (String, String) _derivePermissionRule(String toolName, String cmdLine) {
+    if (toolName == 'run_command' || toolName == 'execute') {
+      final tokens = cmdLine.trim().split(RegExp(r'\s+'));
+      String exe = toolName;
+      for (final token in tokens) {
+        if (token.isEmpty) continue;
+        if (token.contains('=') && !token.startsWith('-')) continue;
+        if (token == 'sudo' || token == 'env') continue;
+        exe = p.basename(token);
+        break;
+      }
+      return ('cmd:$exe', exe);
+    }
+    return ('tool:$toolName', toolName);
+  }
+
+  String _formatPermissionTitle(String name, Map<String, dynamic> rawInput) {
+    if (name == 'run_command') {
+      final summary = rawInput['toolSummary'] as String?;
+      if (summary != null && summary.isNotEmpty) {
+        return 'Permission Required ($summary)';
+      }
+      return 'Permission Required (Terminal)';
+    }
+    return 'Permission Required ($name)';
+  }
+
+  void _handleNotification(String method, Map<String, dynamic> params) {
+    if (method != 'session/update') return;
+    final update = params['update'] is Map<String, dynamic>
+        ? params['update'] as Map<String, dynamic>
+        : <String, dynamic>{};
+    final kind = update['sessionUpdate'] as String? ?? '';
+
+    switch (kind) {
+      case 'available_commands_update':
+        final raw = update['availableCommands'] as List<dynamic>? ?? const [];
+        final parsed = raw
+            .whereType<Map<String, dynamic>>()
+            .map(
+              (c) => SlashCommandItem(
+                name: c['name'] as String? ?? '',
+                description: c['description'] as String? ?? '',
+              ),
+            )
+            .where((c) => c.name.isNotEmpty)
+            .toList();
+        if (!parsed.any((c) => c.name == 'diff')) {
+          parsed.insert(
+            0,
+            const SlashCommandItem(
+              name: 'diff',
+              description: 'View workspace changes',
+            ),
+          );
+        }
+        if (!parsed.any((c) => c.name == 'model')) {
+          parsed.insert(
+            0,
+            const SlashCommandItem(
+              name: 'model',
+              description: 'Switch model tier',
+            ),
+          );
+        }
+        _availableCommands = parsed;
+        notifyListeners();
+        break;
+
+      case 'user_message_chunk':
+        if (!_isReplaying) break;
+        final content = update['content'] is Map<String, dynamic>
+            ? update['content'] as Map<String, dynamic>
+            : <String, dynamic>{};
+        final chunkText = content['text'] as String? ?? '';
+        if (_messages.isNotEmpty && _messages.last.isUser) {
+          _messages.last.text += chunkText;
+        } else {
+          _messages.add(
+            ChatMessage(id: _nextMsgId(), isUser: true, text: chunkText),
+          );
+        }
+        _activeAssistantMsg = null;
+        notifyListeners();
+        break;
+
+      case 'agent_thought_chunk':
+        final content = update['content'] is Map<String, dynamic>
+            ? update['content'] as Map<String, dynamic>
+            : <String, dynamic>{};
+        final chunkText = content['text'] as String? ?? '';
+        final target = _ensureActiveAssistantMessage();
+        target.thinking ??= ThinkingState(isLive: !_isReplaying);
+        target.thinking!.phaseLabel = 'Reasoning...';
+        target.thinking!.thoughtBuffer += chunkText;
+        notifyListeners();
+        break;
+
+      case 'tool_call':
+      case 'tool_call_update':
+        _applyToolUpdate(update);
+        break;
+
+      case 'usage_update':
+        _contextUsed = (update['used'] as num?)?.toInt() ?? _contextUsed;
+        _contextSize = (update['size'] as num?)?.toInt() ?? _contextSize;
+        break;
+
+      case 'agent_message_chunk':
+        final content = update['content'] is Map<String, dynamic>
+            ? update['content'] as Map<String, dynamic>
+            : <String, dynamic>{};
+        final chunkText = content['text'] as String? ?? '';
+        final target = _ensureActiveAssistantMessage();
+        if (target.thinking != null && !_isReplaying) {
+          target.thinking!.phaseLabel = 'Drafting response...';
+        }
+        target.text += chunkText;
+        notifyListeners();
+        break;
+    }
+  }
+
+  void _applyToolUpdate(Map<String, dynamic> update) {
+    final toolCallId = update['toolCallId'] as String? ?? '';
+    if (toolCallId.isEmpty) return;
+
+    final target = _ensureActiveAssistantMessage();
+    if (target.thinking != null && !_isReplaying) {
+      target.thinking!.phaseLabel = 'Running tools...';
+    }
+
+    final existingIdx = target.toolSteps.indexWhere((t) => t.id == toolCallId);
+    final name = update['name'] as String? ?? 'tool';
+    final title = update['title'] as String? ?? name;
+    final toolKind = update['kind'] as String? ?? 'tool';
+    final rawStatus = update['status'] as String? ?? 'in_progress';
+    final status = switch (rawStatus) {
+      'completed' => ToolStatus.completed,
+      'failed' || 'error' => ToolStatus.failed,
+      'pending' => ToolStatus.pending,
+      _ => ToolStatus.inProgress,
+    };
+
+    final rawInput = update['rawInput'] is Map<String, dynamic>
+        ? update['rawInput'] as Map<String, dynamic>
+        : <String, dynamic>{};
+    final rawOutput = update['rawOutput'] is Map<String, dynamic>
+        ? update['rawOutput'] as Map<String, dynamic>
+        : <String, dynamic>{};
+
+    final cmdLine =
+        (rawInput['CommandLine'] ?? rawInput['command'])?.toString();
+    final filePath =
+        (rawInput['Path'] ?? rawInput['TargetFile'] ?? rawInput['path'])
+            ?.toString();
+    final outputText = _extractToolOutput(rawOutput, update['content']);
+    final diffs = _extractDiffs(name, rawInput, update['content']);
+
+    if (existingIdx >= 0) {
+      final step = target.toolSteps[existingIdx];
+      if (title.isNotEmpty) step.title = title;
+      if (toolKind.isNotEmpty) step.kind = toolKind;
+      step.status = status;
+      if (cmdLine != null && cmdLine.isNotEmpty) step.commandLine = cmdLine;
+      if (filePath != null && filePath.isNotEmpty) step.filePath = filePath;
+      if (outputText != null && outputText.isNotEmpty) step.output = outputText;
+      if (diffs.isNotEmpty) step.diffs = diffs;
+    } else {
+      target.toolSteps.add(
+        ToolStep(
+          id: toolCallId,
+          name: name,
+          title: title,
+          kind: toolKind,
+          status: status,
+          commandLine: cmdLine,
+          filePath: filePath,
+          output: outputText,
+          diffs: diffs,
+        ),
+      );
+    }
+
+    if (target.thinking != null) {
+      final stepSummary = filePath != null
+          ? '$name ${p.basename(filePath)}'
+          : title;
+      if (stepSummary.isNotEmpty &&
+          !target.thinking!.steps.contains(stepSummary)) {
+        target.thinking!.steps = [...target.thinking!.steps, stepSummary];
+      }
+    }
+    notifyListeners();
+  }
+
+  String? _extractToolOutput(
+    Map<String, dynamic> rawOutput,
+    dynamic rawContent,
+  ) {
+    final direct = rawOutput['output'];
+    if (direct is String && direct.trim().isNotEmpty) {
+      return direct.trim();
+    }
+    if (rawContent is List) {
+      final buffer = StringBuffer();
+      for (final item in rawContent) {
+        if (item is Map<String, dynamic>) {
+          final inner = item['content'];
+          if (inner is Map<String, dynamic> && inner['text'] is String) {
+            buffer.writeln((inner['text'] as String).trim());
+          } else if (item['text'] is String) {
+            buffer.writeln((item['text'] as String).trim());
+          }
+        }
+      }
+      final result = buffer.toString().trim();
+      if (result.isNotEmpty) return result;
+    }
+    return null;
+  }
+
+  List<DiffLine> _extractDiffs(
+    String name,
+    Map<String, dynamic> rawInput,
+    dynamic rawContent,
+  ) {
+    final lines = <DiffLine>[];
+    if (rawContent is List) {
+      for (final item in rawContent) {
+        if (item is Map<String, dynamic> && item['type'] == 'diff') {
+          final oldText = (item['oldText'] as String? ?? '').trim();
+          final newText = (item['newText'] as String? ?? '').trim();
+          if (oldText.isNotEmpty) {
+            for (final l in oldText.split('\n').take(6)) {
+              lines.add(DiffLine(text: '- $l', isAdd: false));
+            }
+          }
+          if (newText.isNotEmpty) {
+            for (final l in newText.split('\n').take(6)) {
+              lines.add(DiffLine(text: '+ $l', isAdd: true));
+            }
+          }
+        }
+      }
+    }
+    if (lines.isEmpty && (name == 'edit_file' || name == 'write_file')) {
+      final target = (rawInput['Target'] as String? ?? '').trim();
+      final replacement = (rawInput['Replacement'] as String? ?? '').trim();
+      if (target.isNotEmpty) {
+        for (final l in target.split('\n').take(4)) {
+          lines.add(DiffLine(text: '- $l', isAdd: false));
+        }
+      }
+      if (replacement.isNotEmpty) {
+        for (final l in replacement.split('\n').take(4)) {
+          lines.add(DiffLine(text: '+ $l', isAdd: true));
+        }
+      }
+    }
+    return lines;
+  }
+
+  ChatMessage _ensureActiveAssistantMessage() {
+    if (_activeAssistantMsg != null) return _activeAssistantMsg!;
+    if (_messages.isNotEmpty && !_messages.last.isUser && _isReplaying) {
+      _activeAssistantMsg = _messages.last;
+      return _activeAssistantMsg!;
+    }
+    final created = ChatMessage(
+      id: _nextMsgId(),
+      isUser: false,
+      isStreaming: !_isReplaying,
+      thinking: _isReplaying ? null : ThinkingState(isLive: true),
+    );
+    _activeAssistantMsg = created;
+    _messages.add(created);
+    return created;
+  }
+
+  void _handleDisconnect(String reason) {
+    _isOnline = false;
+    _sessionId = null;
+    _connectionError = reason;
+    _cancelPendingPermissions();
+    if (_activeAssistantMsg != null) {
+      _finishAssistantTurn(_activeAssistantMsg!);
+    } else {
+      _stopBusyState();
+      notifyListeners();
+    }
+  }
+
+  String _nextMsgId() => 'msg_${++_msgSeq}';
+
+  @override
+  void dispose() {
+    unawaited(_remoteServer?.stop());
+    _thinkingTimer?.cancel();
+    _fallbackResetTimer?.cancel();
+    _cancelPendingPermissions();
+    final hadAskpass = _askpassServer != null;
+    unawaited(_askpassServer?.dispose());
+    unawaited(_client.dispose());
+    if (hadAskpass) {
+      try {
+        Process.runSync('sudo', const ['-k']);
+      } catch (_) {}
+    }
+    super.dispose();
+  }
+}
