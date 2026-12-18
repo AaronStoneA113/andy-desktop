@@ -706,7 +706,7 @@ class ChatController extends ChangeNotifier {
           ? text
           : '[Client: ${sourceLabel ?? 'Andy Desktop'}]\n$text';
       final blocks = await _buildPromptBlocks(taggedPrompt, currentAttachments);
-      await _client.sendPrompt(_sessionId!, blocks);
+      await _sendPromptWithSessionRecovery(blocks);
       if (FallbackLlmClient.isQuotaBannerText(assistantMsg.text)) {
         final bannerText = assistantMsg.text;
         assistantMsg.text = '';
@@ -742,6 +742,38 @@ class ChatController extends ChangeNotifier {
         }
       }
       _finishAssistantTurn(assistantMsg);
+    }
+  }
+
+  Future<void> _sendPromptWithSessionRecovery(
+    List<Map<String, dynamic>> blocks,
+  ) async {
+    try {
+      await _client.sendPrompt(_sessionId!, blocks);
+    } on AcpException catch (e) {
+      if (e.code != -32002) rethrow;
+      final staleSessionId = _sessionId;
+      var recovered = false;
+      if (staleSessionId != null) {
+        try {
+          final res = await _client.loadSession(staleSessionId, _cwd);
+          _sessionId = res['sessionId'] as String? ?? staleSessionId;
+          recovered = true;
+        } catch (_) {}
+      }
+      if (!recovered) {
+        final res = await _client.newSession(_cwd);
+        _sessionId = res['sessionId'] as String?;
+      }
+      if (_sessionId != null) {
+        await _client.setMode(_sessionId!, 'accept-edits');
+        _lastAppliedModelId = null;
+        if (!_selectedModel.isAuto) {
+          await _client.setModel(_sessionId!, _selectedModel.id);
+          _lastAppliedModelId = _selectedModel.id;
+        }
+      }
+      await _client.sendPrompt(_sessionId!, blocks);
     }
   }
 
