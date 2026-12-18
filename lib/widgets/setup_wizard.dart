@@ -247,10 +247,25 @@ class _SetupWizardDialogState extends State<SetupWizardDialog> {
                     extra: _enableFreellmapi
                         ? Padding(
                             padding: const EdgeInsets.only(top: 10),
-                            child: _buildField(
-                              'API Key (optional, saved locally with chmod 600)',
-                              _freellmapiKeyCtrl,
-                              obscure: true,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                _buildField(
+                                  'API Key (optional, saved locally with chmod 600)',
+                                  _freellmapiKeyCtrl,
+                                  obscure: true,
+                                ),
+                                const SizedBox(height: 8),
+                                const SelectableText(
+                                  '1. Get a free key at build.nvidia.com (NVIDIA NIM) or console.groq.com.\n'
+                                  '2. Run FreeLLMAPI on 127.0.0.1:3001 (docker compose up -d).',
+                                  style: TextStyle(
+                                    color: AndyColors.textMuted,
+                                    fontSize: 11.5,
+                                    height: 1.4,
+                                  ),
+                                ),
+                              ],
                             ),
                           )
                         : null,
@@ -267,7 +282,22 @@ class _SetupWizardDialogState extends State<SetupWizardDialog> {
                     extra: _enableOllama
                         ? Padding(
                             padding: const EdgeInsets.only(top: 10),
-                            child: _buildField('Ollama Model', _ollamaModelCtrl),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                _buildField('Ollama Model', _ollamaModelCtrl),
+                                const SizedBox(height: 8),
+                                const SelectableText(
+                                  '1. Install: curl -fsSL https://ollama.com/install.sh | sh\n'
+                                  '2. Pull model: ollama pull qwen2.5:3b',
+                                  style: TextStyle(
+                                    color: AndyColors.textMuted,
+                                    fontSize: 11.5,
+                                    height: 1.4,
+                                  ),
+                                ),
+                              ],
+                            ),
                           )
                         : null,
                   ),

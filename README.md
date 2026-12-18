@@ -32,6 +32,31 @@ flutter run -d macos
 flutter run -d windows
 ```
 
+## Optional Fallback LLMs Setup
+
+You can configure these inside `/setup` in the app, or set them up ahead of time:
+
+### 1. FreeLLMAPI (Cloud Quota Fallback on `127.0.0.1:3001`)
+1. Get a free API key from **NVIDIA NIM** ([https://build.nvidia.com](https://build.nvidia.com)) or **Groq** ([https://console.groq.com](https://console.groq.com)).
+2. Clone and start FreeLLMAPI with Docker:
+   ```bash
+   git clone https://github.com/AaronStoneA113/freellmapi.git
+   cd freellmapi
+   docker compose up -d
+   ```
+3. Paste your API key into the **Cloud Quota Fallback (FreeLLMAPI)** card in `/setup` (saved locally with `chmod 600`).
+
+### 2. Ollama (Offline Local Fallback on `127.0.0.1:11434`)
+1. Install Ollama:
+   ```bash
+   curl -fsSL https://ollama.com/install.sh | sh
+   ```
+2. Pull the default model (or any model you prefer):
+   ```bash
+   ollama pull qwen2.5:3b
+   ```
+3. Enable **Offline Local Fallback (Ollama)** in `/setup` and set the model name.
+
 ## License
 
 MIT
