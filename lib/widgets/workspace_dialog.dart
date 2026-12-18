@@ -53,6 +53,7 @@ class _WorkspaceDialogState extends State<WorkspaceDialog> {
   String? _errorText;
   bool _creating = false;
   bool _scaffoldMemory = true;
+  bool _inheritDefaultRules = true;
 
   @override
   void initState() {
@@ -179,9 +180,16 @@ class _WorkspaceDialogState extends State<WorkspaceDialog> {
         }
         final geminiFile = File(p.join(target, 'GEMINI.md'));
         if (!await geminiFile.exists()) {
-          await geminiFile.writeAsString(
-            '# Workspace Rules\n\n- Keep responses concise and practical.\n- Store persistent context in `memory/`.\n',
+          final defaultGemini = File(
+            p.join(widget.defaultWorkspace, 'GEMINI.md'),
           );
+          if (_inheritDefaultRules && await defaultGemini.exists()) {
+            await geminiFile.writeAsString(await defaultGemini.readAsString());
+          } else {
+            await geminiFile.writeAsString(
+              '# Workspace Rules\n\n- Keep responses concise and practical.\n- Store persistent context in `memory/`.\n',
+            );
+          }
         }
       }
       if (!mounted) return;
@@ -532,6 +540,42 @@ class _WorkspaceDialogState extends State<WorkspaceDialog> {
                         ),
                       ),
                     ),
+                    if (_scaffoldMemory &&
+                        File(p.join(widget.defaultWorkspace, 'GEMINI.md'))
+                            .existsSync())
+                      InkWell(
+                        onTap: () => setState(
+                          () => _inheritDefaultRules = !_inheritDefaultRules,
+                        ),
+                        borderRadius: BorderRadius.circular(6),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: Checkbox(
+                                  value: _inheritDefaultRules,
+                                  onChanged: (v) => setState(
+                                    () => _inheritDefaultRules = v ?? true,
+                                  ),
+                                  activeColor: AndyColors.accent,
+                                  checkColor: AndyColors.bgApp,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              const Text(
+                                'Inherit rules from Default Workspace GEMINI.md',
+                                style: TextStyle(
+                                  color: AndyColors.textMuted,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                   ],
                   if (_errorText != null) ...[
                     const SizedBox(height: 10),

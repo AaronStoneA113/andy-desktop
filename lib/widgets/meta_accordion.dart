@@ -563,6 +563,25 @@ class _ChangesMetaBoxState extends State<ChangesMetaBox> {
                                 }).toList(),
                               ),
                             ),
+                          if (step.output != null &&
+                              step.output!.trim().isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 5),
+                              child: _SubMetaDropdown(
+                                badge: 'OUTPUT',
+                                summary:
+                                    '${step.output!.trim().split('\n').length} lines',
+                                child: SelectableText(
+                                  step.output!.trim(),
+                                  style: const TextStyle(
+                                    fontFamily: 'JetBrains Mono',
+                                    fontSize: 11.5,
+                                    color: AndyColors.textMuted,
+                                    height: 1.4,
+                                  ),
+                                ),
+                              ),
+                            ),
                         ],
                       ),
                     );

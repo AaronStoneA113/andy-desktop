@@ -2,11 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../models/chat_models.dart';
+import '../services/app_config.dart';
 import '../services/chat_history_store.dart';
 import '../state/chat_controller.dart';
 import '../theme/andy_theme.dart';
 import 'background_fx.dart';
 import 'brand_icons.dart';
+import 'setup_wizard.dart';
 import 'workspace_dialog.dart';
 
 class AndyTopBar extends StatefulWidget {
@@ -178,6 +180,16 @@ class _AndyTopBarState extends State<AndyTopBar>
     await showDialog<void>(
       context: context,
       builder: (_) => _ChatHistoryDialog(controller: widget.controller),
+    );
+  }
+
+  Future<void> _openSetupWizard() async {
+    final config = await AppConfig.load();
+    if (!mounted) return;
+    await showDialog<AppConfig>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => SetupWizardDialog(initialConfig: config),
     );
   }
 
@@ -362,6 +374,27 @@ class _AndyTopBarState extends State<AndyTopBar>
               ),
               Row(
                 children: [
+                  Tooltip(
+                    message: 'Setup Pipeline (/setup)',
+                    decoration: BoxDecoration(
+                      color: AndyColors.bgSurface,
+                      border: Border.all(color: AndyColors.border),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    textStyle: const TextStyle(
+                      color: AndyColors.textUser,
+                      fontSize: 11,
+                    ),
+                    child: _HoverPillButton(
+                      onTap: _openSetupWizard,
+                      child: const Icon(
+                        Icons.tune_rounded,
+                        size: 14.5,
+                        color: AndyColors.textMuted,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 9),
                   CompositedTransformTarget(
                     link: _remoteLink,
                     child: _RemoteTopButton(
