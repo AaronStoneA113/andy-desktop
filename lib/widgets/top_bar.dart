@@ -1,4 +1,3 @@
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -8,6 +7,7 @@ import '../state/chat_controller.dart';
 import '../theme/andy_theme.dart';
 import 'background_fx.dart';
 import 'brand_icons.dart';
+import 'workspace_dialog.dart';
 
 class AndyTopBar extends StatefulWidget {
   const AndyTopBar({super.key, required this.controller});
@@ -182,15 +182,18 @@ class _AndyTopBarState extends State<AndyTopBar>
   }
 
   Future<void> _pickWorkspaceFolder() async {
-    final uri = await FilePicker.pickDirectory(
-      dialogTitle: 'Select Workspace Folder',
-      initialDirectory: widget.controller.cwd,
+    final recent = widget.controller.savedChats
+        .map((c) => c.cwd)
+        .where((c) => c.trim().isNotEmpty)
+        .toList();
+    final path = await WorkspaceDialog.show(
+      context,
+      currentPath: widget.controller.cwd,
+      defaultWorkspace: widget.controller.defaultWorkspace,
+      recentPaths: recent,
     );
-    if (uri != null) {
-      final path = uri.toFilePath();
-      if (path.isNotEmpty) {
-        await widget.controller.changeWorkspace(path);
-      }
+    if (path != null && path.isNotEmpty) {
+      await widget.controller.changeWorkspace(path);
     }
   }
 
@@ -292,31 +295,6 @@ class _AndyTopBarState extends State<AndyTopBar>
                   ),
                   const SizedBox(width: 8),
                   _BackendBadge(controller: ctrl),
-                  if (ctrl.showWorkspacePill) ...[
-                    const SizedBox(width: 10),
-                    InkWell(
-                      onTap: _pickWorkspaceFolder,
-                      borderRadius: BorderRadius.circular(999),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 9,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: AndyColors.bgApp,
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(color: AndyColors.border),
-                        ),
-                        child: Text(
-                          ctrl.workspaceLabel,
-                          style: const TextStyle(
-                            fontSize: 11.5,
-                            color: AndyColors.textMuted,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
                   const SizedBox(width: 11),
                   CompositedTransformTarget(
                     link: _modelLink,
@@ -340,6 +318,42 @@ class _AndyTopBarState extends State<AndyTopBar>
                             size: 15,
                             color: AndyColors.textMuted,
                           ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Tooltip(
+                    message: ctrl.workspaceLabel,
+                    decoration: BoxDecoration(
+                      color: AndyColors.bgSurface,
+                      border: Border.all(color: AndyColors.border),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    textStyle: const TextStyle(
+                      color: AndyColors.textUser,
+                      fontSize: 11,
+                    ),
+                    child: _HoverPillButton(
+                      onTap: _pickWorkspaceFolder,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.folder_outlined,
+                            size: 13.5,
+                            color: AndyColors.accent,
+                          ),
+                          if (ctrl.showWorkspacePill) ...[
+                            const SizedBox(width: 5),
+                            Text(
+                              ctrl.workspaceFolderName,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: AndyColors.textMuted,
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),

@@ -5,6 +5,7 @@ A standalone Flutter desktop client for Antigravity (`agy acp --stdio`) with an 
 ## Features
 
 - **AMOLED + Gruvbox Cream UI**: Pure `#000000` canvas, `#0b0c0e` reply cards, `#fabd2f` / `#fe8019` accents, and a Halo + Shimmer busy indicator.
+- **In-App Workspace Switcher & Creator**: Click the top-bar folder pill to switch between existing workspaces, browse folders, or create a new project folder without leaving the app.
 - **Built-in Setup Pipeline (`/setup`)**: Interactive GUI wizard on first launch explaining each optional module (Askpass, FreeLLMAPI, Ollama, Tailscale Remote, Workspace Memory) with one-click presets (`Core Only` or `Full Stack`).
 - **Inline Sudo Bridge (`andy-askpass`)**: Prompts for admin passwords inside the app and clears `sudo` credentials (`sudo -k`) on exit.
 - **Quota & Offline Fallback**: Automatically falls back to local FreeLLMAPI (`127.0.0.1:3001`) or Ollama (`127.0.0.1:11434`) when quota limits hit.

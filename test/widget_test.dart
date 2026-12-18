@@ -194,10 +194,11 @@ void main() {
     await server.start();
     expect(server.socketPath, isNotNull);
 
+    final askpassScript = File('scripts/andy-askpass').absolute.path;
     final okRes = await Process.run(
       'python3',
       [
-        '/home/aaronstonea13/Documents/Anigravity/projects/andy/scripts/andy-askpass',
+        askpassScript,
         '[sudo] password for roy:',
       ],
       environment: {'ANDY_ASKPASS_SOCK': server.socketPath!},
@@ -208,7 +209,7 @@ void main() {
     final cancelRes = await Process.run(
       'python3',
       [
-        '/home/aaronstonea13/Documents/Anigravity/projects/andy/scripts/andy-askpass',
+        askpassScript,
         'other prompt',
       ],
       environment: {'ANDY_ASKPASS_SOCK': server.socketPath!},

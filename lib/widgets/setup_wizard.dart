@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 
 import '../services/app_config.dart';
 import '../theme/andy_theme.dart';
+import 'workspace_dialog.dart';
 
 class SetupWizardDialog extends StatefulWidget {
   const SetupWizardDialog({
@@ -121,6 +122,22 @@ class _SetupWizardDialogState extends State<SetupWizardDialog> {
     });
   }
 
+  Future<void> _pickDefaultWorkspace() async {
+    final current = _workspaceCtrl.text.trim();
+    final initial = current.isNotEmpty && Directory(current).existsSync()
+        ? current
+        : AppConfig.homeDir;
+    final path = await WorkspaceDialog.show(
+      context,
+      currentPath: initial,
+      defaultWorkspace: widget.initialConfig.defaultWorkspace,
+      title: 'Select Default Workspace',
+    );
+    if (path != null && path.isNotEmpty && mounted) {
+      setState(() => _workspaceCtrl.text = path);
+    }
+  }
+
   Future<void> _saveAndClose() async {
     setState(() => _saving = true);
     final port = int.tryParse(_remotePortCtrl.text.trim()) ?? 47832;
@@ -207,7 +224,19 @@ class _SetupWizardDialogState extends State<SetupWizardDialog> {
                       children: [
                         _buildField('Display Name', _nameCtrl),
                         const SizedBox(height: 10),
-                        _buildField('Default Workspace', _workspaceCtrl),
+                        _buildField(
+                          'Default Workspace',
+                          _workspaceCtrl,
+                          suffixIcon: IconButton(
+                            tooltip: 'Browse folder',
+                            onPressed: _pickDefaultWorkspace,
+                            icon: const Icon(
+                              Icons.folder_open_outlined,
+                              color: AndyColors.accent,
+                              size: 18,
+                            ),
+                          ),
+                        ),
                         if (Platform.isLinux && !_checking && !_hasClipboardTool)
                           const Padding(
                             padding: EdgeInsets.only(top: 8),
@@ -535,6 +564,7 @@ class _SetupWizardDialogState extends State<SetupWizardDialog> {
     String label,
     TextEditingController controller, {
     bool obscure = false,
+    Widget? suffixIcon,
   }) {
     return TextField(
       controller: controller,
@@ -543,6 +573,7 @@ class _SetupWizardDialogState extends State<SetupWizardDialog> {
       decoration: InputDecoration(
         labelText: label,
         labelStyle: const TextStyle(color: AndyColors.textMuted, fontSize: 12),
+        suffixIcon: suffixIcon,
         filled: true,
         fillColor: AndyColors.bgCode,
         isDense: true,
