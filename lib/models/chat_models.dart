@@ -152,7 +152,9 @@ class ChatMessage {
   final String? modelLabel;
 
   bool get hasMeta =>
-      thinking != null || toolSteps.isNotEmpty;
+      thinking != null ||
+      toolSteps.isNotEmpty ||
+      permissionRequests.any((r) => r.isResolved);
 }
 
 class ModelPreset {

@@ -350,14 +350,20 @@ class _AssistantMessageRow extends StatelessWidget {
                     if (message.thinking != null)
                       ThinkingMetaBox(thinking: message.thinking!),
                     if (message.thinking != null &&
-                        message.toolSteps.isNotEmpty)
+                        (message.toolSteps.isNotEmpty ||
+                            message.permissionRequests.any((r) => r.isResolved)))
                       const SizedBox(height: 6),
-                    if (message.toolSteps.isNotEmpty)
-                      ChangesMetaBox(toolSteps: message.toolSteps),
+                    if (message.toolSteps.isNotEmpty ||
+                        message.permissionRequests.any((r) => r.isResolved))
+                      ChangesMetaBox(
+                        toolSteps: message.toolSteps,
+                        permissionRequests: message.permissionRequests,
+                      ),
                   ],
                 ),
               ),
-            for (final req in message.permissionRequests)
+            for (final req
+                in message.permissionRequests.where((r) => !r.isResolved))
               Padding(
                 padding: const EdgeInsets.only(bottom: 9),
                 child: _PermissionCard(

@@ -91,6 +91,7 @@ void main() {
       isLive: false,
       elapsedSeconds: 1.8,
       steps: ['Verify adb path'],
+      thoughtBuffer: 'Checking device state before running tests.',
     );
     final tools = [
       ToolStep(
@@ -106,6 +107,17 @@ void main() {
         ],
       ),
     ];
+    final perm = PermissionRequestItem(
+      rpcId: 1,
+      toolCallId: 't1',
+      title: 'Edit notes.md',
+      commandSummary: 'edit_file',
+      ruleKey: 'edit',
+      ruleLabel: 'edit',
+      options: const [],
+    )
+      ..isResolved = true
+      ..decisionText = 'Allowed once';
 
     await tester.pumpWidget(
       MaterialApp(
@@ -113,7 +125,7 @@ void main() {
           body: Column(
             children: [
               ThinkingMetaBox(thinking: thinking),
-              ChangesMetaBox(toolSteps: tools),
+              ChangesMetaBox(toolSteps: tools, permissionRequests: [perm]),
             ],
           ),
         ),
@@ -121,15 +133,25 @@ void main() {
     );
 
     expect(find.text('Thought for 1.8s'), findsOneWidget);
-    expect(find.text('1 tool run, 1 file modified'), findsOneWidget);
+    expect(find.text('1 tool run, 1 file modified, 1 prompt resolved'), findsOneWidget);
 
     await tester.tap(find.text('Thought for 1.8s'));
     await tester.pumpAndSettle();
+    expect(find.text('ACTIONS'), findsOneWidget);
+    expect(find.text('REASONING'), findsOneWidget);
+
+    await tester.tap(find.text('ACTIONS'));
+    await tester.pumpAndSettle();
     expect(find.text('Verify adb path'), findsOneWidget);
 
-    await tester.tap(find.text('1 tool run, 1 file modified'));
+    await tester.tap(find.text('REASONING'));
+    await tester.pumpAndSettle();
+    expect(find.text('Checking device state before running tests.'), findsOneWidget);
+
+    await tester.tap(find.text('1 tool run, 1 file modified, 1 prompt resolved'));
     await tester.pumpAndSettle();
     expect(find.text('+ new line'), findsOneWidget);
+    expect(find.textContaining('[Allowed once]'), findsOneWidget);
   });
 
   testWidgets('WelcomeScreen renders greeting and populates starter', (
