@@ -52,6 +52,7 @@ class _WorkspaceDialogState extends State<WorkspaceDialog> {
   List<Directory> _subDirs = const [];
   String? _errorText;
   bool _creating = false;
+  bool _scaffoldMemory = true;
 
   @override
   void initState() {
@@ -170,6 +171,18 @@ class _WorkspaceDialogState extends State<WorkspaceDialog> {
       final dir = Directory(target);
       if (!await dir.exists()) {
         await dir.create(recursive: true);
+      }
+      if (_scaffoldMemory) {
+        final memDir = Directory(p.join(target, 'memory'));
+        if (!await memDir.exists()) {
+          await memDir.create(recursive: true);
+        }
+        final geminiFile = File(p.join(target, 'GEMINI.md'));
+        if (!await geminiFile.exists()) {
+          await geminiFile.writeAsString(
+            '# Workspace Rules\n\n- Keep responses concise and practical.\n- Store persistent context in `memory/`.\n',
+          );
+        }
       }
       if (!mounted) return;
       Navigator.of(context).pop(p.normalize(target));
@@ -485,6 +498,39 @@ class _WorkspaceDialogState extends State<WorkspaceDialog> {
                           ),
                         ),
                       ],
+                    ),
+                    const SizedBox(height: 6),
+                    InkWell(
+                      onTap: () =>
+                          setState(() => _scaffoldMemory = !_scaffoldMemory),
+                      borderRadius: BorderRadius.circular(6),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Row(
+                          children: [
+                            SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: Checkbox(
+                                value: _scaffoldMemory,
+                                onChanged: (v) => setState(
+                                  () => _scaffoldMemory = v ?? true,
+                                ),
+                                activeColor: AndyColors.accent,
+                                checkColor: AndyColors.bgApp,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            const Text(
+                              'Scaffold starter GEMINI.md & memory/',
+                              style: TextStyle(
+                                color: AndyColors.textMuted,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ],
                   if (_errorText != null) ...[
