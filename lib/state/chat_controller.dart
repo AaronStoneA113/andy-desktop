@@ -105,6 +105,14 @@ class ChatController extends ChangeNotifier {
     return p.basename(_cwd);
   }
 
+  String get workspaceFolderName {
+    final normalized = p.normalize(_cwd);
+    final home = Platform.environment['HOME'] ?? '';
+    if (home.isNotEmpty && normalized == p.normalize(home)) return '~';
+    final name = p.basename(normalized);
+    return name.isEmpty ? normalized : name;
+  }
+
   bool get showWorkspacePill => p.normalize(_cwd) != p.normalize(defaultWorkspace);
   bool get isOnline => _isOnline;
   BackendMode get backendMode {
