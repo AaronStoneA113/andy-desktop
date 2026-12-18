@@ -51,6 +51,7 @@ class ChatController extends ChangeNotifier {
   bool _isConnecting = false;
   bool _isBusy = false;
   bool _isReplaying = false;
+  bool _suppressReplayUpdates = false;
   String? _connectionError;
   String? _lastAppliedModelId;
   int _contextUsed = 0;
@@ -763,11 +764,17 @@ class ChatController extends ChangeNotifier {
       final staleSessionId = _sessionId;
       var recovered = false;
       if (staleSessionId != null) {
+        _isReplaying = true;
+        _suppressReplayUpdates = true;
         try {
           final res = await _client.loadSession(staleSessionId, _cwd);
           _sessionId = res['sessionId'] as String? ?? staleSessionId;
           recovered = true;
-        } catch (_) {}
+        } catch (_) {
+        } finally {
+          _suppressReplayUpdates = false;
+          _isReplaying = false;
+        }
       }
       if (!recovered) {
         final res = await _client.newSession(_cwd);
@@ -1455,6 +1462,7 @@ class ChatController extends ChangeNotifier {
 
   void _handleNotification(String method, Map<String, dynamic> params) {
     if (method != 'session/update') return;
+    if (_suppressReplayUpdates) return;
     final update = params['update'] is Map<String, dynamic>
         ? params['update'] as Map<String, dynamic>
         : <String, dynamic>{};
