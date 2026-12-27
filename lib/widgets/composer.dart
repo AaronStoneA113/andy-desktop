@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -769,6 +770,13 @@ class _AndyComposerState extends State<AndyComposer> {
                                   ),
                                   const SizedBox(width: 8),
                                 ],
+                                if (isBusy) ...[
+                                  _BusyDots(
+                                    label: ctrl.busyPhaseLabel,
+                                    elapsedSeconds: ctrl.busyElapsedSeconds,
+                                  ),
+                                  const SizedBox(width: 10),
+                                ],
                                 MouseRegion(
                                   cursor: SystemMouseCursors.click,
                                   child: GestureDetector(
@@ -852,6 +860,97 @@ class _AndyComposerState extends State<AndyComposer> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _BusyDots extends StatefulWidget {
+  const _BusyDots({
+    required this.label,
+    required this.elapsedSeconds,
+  });
+
+  final String label;
+  final double elapsedSeconds;
+
+  @override
+  State<_BusyDots> createState() => _BusyDotsState();
+}
+
+class _BusyDotsState extends State<_BusyDots>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1100),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final secs = widget.elapsedSeconds.floor();
+    final elapsedText = secs >= 60
+        ? '${secs ~/ 60}m ${secs % 60}s'
+        : '${secs}s';
+    final cleanLabel = widget.label.length > 26
+        ? '${widget.label.substring(0, 25)}...'
+        : widget.label;
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        AnimatedBuilder(
+          animation: _controller,
+          builder: (context, _) {
+            final phase = _controller.value * 2 * math.pi;
+            return Row(
+              mainAxisSize: MainAxisSize.min,
+              children: List.generate(3, (i) {
+                final wave = 0.5 + 0.5 * math.sin(phase - i * 0.9);
+                return Padding(
+                  padding: EdgeInsets.only(left: i == 0 ? 0 : 4),
+                  child: Transform.translate(
+                    offset: Offset(0, -2.5 * wave),
+                    child: Transform.scale(
+                      scale: 0.78 + 0.32 * wave,
+                      child: Opacity(
+                        opacity: 0.38 + 0.62 * wave,
+                        child: Container(
+                          width: 5.5,
+                          height: 5.5,
+                          decoration: const BoxDecoration(
+                            color: AndyColors.accent,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }),
+            );
+          },
+        ),
+        const SizedBox(width: 8),
+        Text(
+          '$cleanLabel · $elapsedText',
+          style: const TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w500,
+            color: AndyColors.textMuted,
+          ),
+        ),
+      ],
     );
   }
 }

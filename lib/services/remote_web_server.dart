@@ -293,6 +293,8 @@ class RemoteWebServer {
       'type': 'state',
       'title': controller.chatTitle,
       'isBusy': controller.isBusy,
+      'busyLabel': controller.busyPhaseLabel,
+      'busyElapsed': controller.busyElapsedSeconds.floor(),
       'backend': controller.backendMode.name,
       'queuedCount': controller.queuedPrompts.length,
       'attachments': controller.attachments
@@ -368,6 +370,11 @@ class RemoteWebServer {
   .dot { width:7px; height:7px; border-radius:50%; background:var(--accent); }
   .dot.live { animation:pulse 1s ease-in-out infinite; }
   @keyframes pulse { 0%,100%{opacity:.3;transform:scale(.85)} 50%{opacity:1;transform:scale(1.1)} }
+  #busy-dots { display:none; align-items:center; gap:4px; padding:0 4px; }
+  #busy-dots span { width:5.5px; height:5.5px; border-radius:50%; background:var(--accent); animation:dotwave 1.1s ease-in-out infinite; }
+  #busy-dots span:nth-child(2) { animation-delay:.16s; }
+  #busy-dots span:nth-child(3) { animation-delay:.32s; }
+  @keyframes dotwave { 0%,100%{opacity:.35;transform:translateY(0) scale(.8)} 50%{opacity:1;transform:translateY(-3px) scale(1.1)} }
   .md h1,.md h2,.md h3 { color:var(--heading); font-size:16px; margin:8px 0 4px; }
   .md strong { color:var(--bold); }
   .md code { font-family:'JetBrains Mono',monospace; font-size:12.5px; background:var(--code-bg); color:var(--text-user); padding:1px 5px; border-radius:5px; border:1px solid var(--border); }
@@ -423,6 +430,7 @@ class RemoteWebServer {
   <input type="file" id="img-in" accept="image/*" multiple style="display:none">
   <button id="img-btn" title="Attach image">+</button>
   <textarea id="input" rows="1" placeholder="Message Andy..."></textarea>
+  <div id="busy-dots" aria-hidden="true"><span></span><span></span><span></span></div>
   <button id="stop">Stop</button>
   <button id="send">Send</button>
 </footer>
@@ -447,6 +455,7 @@ class RemoteWebServer {
   const imgIn = document.getElementById('img-in');
   const sendBtn = document.getElementById('send');
   const stopBtn = document.getElementById('stop');
+  const busyDots = document.getElementById('busy-dots');
   const newBtn = document.getElementById('new-btn');
 
   let firstLoad = true;
@@ -485,7 +494,11 @@ class RemoteWebServer {
     const s = JSON.parse(ev.data);
     if (s.type !== 'state') return;
     hdrEl.classList.toggle('busy', !!s.isBusy);
-    badgeEl.textContent = (s.isBusy ? 'thinking · ' : '') + s.backend + (s.queuedCount ? ' · ' + s.queuedCount + ' queued' : '');
+    const secs = Number(s.busyElapsed || 0);
+    const tLabel = secs >= 60 ? Math.floor(secs / 60) + 'm ' + (secs % 60) + 's' : secs + 's';
+    const bText = s.isBusy ? ((s.busyLabel || 'Working') + ' · ' + tLabel + ' · ') : '';
+    badgeEl.textContent = bText + s.backend + (s.queuedCount ? ' · ' + s.queuedCount + ' queued' : '');
+    busyDots.style.display = s.isBusy ? 'inline-flex' : 'none';
     stopBtn.style.display = s.isBusy ? 'inline-block' : 'none';
     sendBtn.textContent = s.isBusy ? 'Queue' : 'Send';
     const nearBottom = firstLoad || (msgsEl.scrollHeight - msgsEl.scrollTop - msgsEl.clientHeight < 100);

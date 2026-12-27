@@ -13,6 +13,8 @@ class SavedChatSummary {
     required this.updatedAt,
     required this.messageCount,
     this.isCustomTitle = false,
+    this.archived = false,
+    this.tags = const [],
   });
 
   final String id;
@@ -21,6 +23,8 @@ class SavedChatSummary {
   final DateTime updatedAt;
   final int messageCount;
   final bool isCustomTitle;
+  final bool archived;
+  final List<String> tags;
 }
 
 class SavedChatRecord {
@@ -32,6 +36,8 @@ class SavedChatRecord {
     required this.messages,
     this.sessionId,
     this.isCustomTitle = false,
+    this.archived = false,
+    this.tags = const [],
   });
 
   final String id;
@@ -41,6 +47,8 @@ class SavedChatRecord {
   final List<ChatMessage> messages;
   final String? sessionId;
   final bool isCustomTitle;
+  final bool archived;
+  final List<String> tags;
 }
 
 class SmartChatNamer {
@@ -153,6 +161,8 @@ class ChatHistoryStore {
         'cwd': record.cwd,
         'sessionId': record.sessionId,
         'isCustomTitle': record.isCustomTitle,
+        'archived': record.archived,
+        'tags': record.tags,
         'updatedAt': record.updatedAt.toIso8601String(),
         'messages': record.messages
             .map((m) => <String, dynamic>{
@@ -191,6 +201,10 @@ class ChatHistoryStore {
           final updatedStr = decoded['updatedAt'] as String?;
           final msgs = decoded['messages'] as List<dynamic>? ?? const [];
           if (id == null || title == null) continue;
+          final rawTags = decoded['tags'];
+          final tags = rawTags is List
+              ? rawTags.map((t) => '$t'.trim()).where((t) => t.isNotEmpty).toList()
+              : const <String>[];
           out.add(
             SavedChatSummary(
               id: id,
@@ -200,6 +214,8 @@ class ChatHistoryStore {
                   await entity.lastModified(),
               messageCount: msgs.length,
               isCustomTitle: decoded['isCustomTitle'] == true,
+              archived: decoded['archived'] == true,
+              tags: tags,
             ),
           );
         } catch (_) {}
@@ -247,12 +263,18 @@ class ChatHistoryStore {
           ),
         );
       }
+      final rawTags = decoded['tags'];
+      final tags = rawTags is List
+          ? rawTags.map((t) => '$t'.trim()).where((t) => t.isNotEmpty).toList()
+          : const <String>[];
       return SavedChatRecord(
         id: decoded['id'] as String? ?? id,
         title: decoded['title'] as String? ?? 'Saved Chat',
         cwd: decoded['cwd'] as String? ?? '',
         sessionId: decoded['sessionId'] as String?,
         isCustomTitle: decoded['isCustomTitle'] == true,
+        archived: decoded['archived'] == true,
+        tags: tags,
         updatedAt: DateTime.tryParse(decoded['updatedAt'] as String? ?? '') ??
             DateTime.now(),
         messages: messages,
@@ -274,6 +296,50 @@ class ChatHistoryStore {
         messages: rec.messages,
         sessionId: rec.sessionId,
         isCustomTitle: true,
+        archived: rec.archived,
+        tags: rec.tags,
+      ),
+    );
+  }
+
+  Future<void> setArchived(String id, bool archived) async {
+    final rec = await loadChat(id);
+    if (rec == null) return;
+    await saveChat(
+      SavedChatRecord(
+        id: rec.id,
+        title: rec.title,
+        cwd: rec.cwd,
+        updatedAt: rec.updatedAt,
+        messages: rec.messages,
+        sessionId: rec.sessionId,
+        isCustomTitle: rec.isCustomTitle,
+        archived: archived,
+        tags: rec.tags,
+      ),
+    );
+  }
+
+  Future<void> setTags(String id, List<String> tags) async {
+    final rec = await loadChat(id);
+    if (rec == null) return;
+    final clean = <String>[];
+    final seen = <String>{};
+    for (final raw in tags) {
+      final t = raw.trim().toLowerCase();
+      if (t.isNotEmpty && seen.add(t)) clean.add(t);
+    }
+    await saveChat(
+      SavedChatRecord(
+        id: rec.id,
+        title: rec.title,
+        cwd: rec.cwd,
+        updatedAt: rec.updatedAt,
+        messages: rec.messages,
+        sessionId: rec.sessionId,
+        isCustomTitle: rec.isCustomTitle,
+        archived: rec.archived,
+        tags: clean,
       ),
     );
   }

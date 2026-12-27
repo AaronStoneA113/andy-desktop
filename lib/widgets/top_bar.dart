@@ -404,9 +404,9 @@ class _AndyTopBarState extends State<AndyTopBar>
                   ),
                   const SizedBox(width: 9),
                   _TopActionButton(
-                    label: ctrl.savedChats.isEmpty
+                    label: ctrl.activeChatCount == 0
                         ? 'History'
-                        : 'History (${ctrl.savedChats.length})',
+                        : 'History (${ctrl.activeChatCount})',
                     onTap: ctrl.isConnecting ? null : _openHistoryDialog,
                   ),
                   const SizedBox(width: 9),
@@ -447,6 +447,8 @@ class _ChatHistoryDialog extends StatefulWidget {
 
 class _ChatHistoryDialogState extends State<_ChatHistoryDialog> {
   String _query = '';
+  bool _showArchived = false;
+  String? _selectedTag;
 
   String _formatAge(DateTime dt) {
     final diff = DateTime.now().difference(dt);
@@ -517,17 +519,99 @@ class _ChatHistoryDialogState extends State<_ChatHistoryDialog> {
     }
   }
 
+  Future<void> _editTags(SavedChatSummary chat) async {
+    final ctrl = TextEditingController(text: chat.tags.join(', '));
+    final next = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AndyColors.bgSurface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: const BorderSide(color: AndyColors.border),
+        ),
+        title: const Text(
+          'Edit Tags',
+          style: TextStyle(
+            color: AndyColors.textHeading,
+            fontSize: 15,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          style: const TextStyle(color: AndyColors.textUser, fontSize: 14),
+          onSubmitted: (v) => Navigator.of(ctx).pop(v),
+          decoration: InputDecoration(
+            hintText: 'yokai, web, tv (comma-separated)',
+            hintStyle: const TextStyle(color: AndyColors.textDim),
+            filled: true,
+            fillColor: AndyColors.bgCode,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: const BorderSide(color: AndyColors.border),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(null),
+            child: const Text(
+              'Cancel',
+              style: TextStyle(color: AndyColors.textMuted),
+            ),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AndyColors.accent,
+              foregroundColor: AndyColors.buttonDarkText,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text),
+            child: const Text(
+              'Save',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (next != null) {
+      final parsed = next
+          .split(',')
+          .map((t) => t.trim())
+          .where((t) => t.isNotEmpty)
+          .toList();
+      await widget.controller.setChatTags(chat.id, parsed);
+      if (mounted) setState(() {});
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final q = _query.trim().toLowerCase();
-    final chats = widget.controller.savedChats
-        .where(
-          (c) =>
-              q.isEmpty ||
-              c.title.toLowerCase().contains(q) ||
-              c.cwd.toLowerCase().contains(q),
-        )
-        .toList();
+    final allChats = widget.controller.savedChats;
+    final activeCount = allChats.where((c) => !c.archived).length;
+    final archivedCount = allChats.where((c) => c.archived).length;
+    final scoped = allChats.where((c) => c.archived == _showArchived).toList();
+    final tagSet = <String>{};
+    for (final c in scoped) {
+      tagSet.addAll(c.tags);
+    }
+    final availableTags = tagSet.toList()..sort();
+    final effectiveTag =
+        (_selectedTag != null && availableTags.contains(_selectedTag))
+            ? _selectedTag
+            : null;
+    final chats = scoped.where((c) {
+      if (effectiveTag != null && !c.tags.contains(effectiveTag)) {
+        return false;
+      }
+      if (q.isEmpty) return true;
+      return c.title.toLowerCase().contains(q) ||
+          c.cwd.toLowerCase().contains(q) ||
+          c.tags.any((t) => t.toLowerCase().contains(q));
+    }).toList();
 
     return Dialog(
       backgroundColor: AndyColors.bgSurface,
@@ -536,7 +620,7 @@ class _ChatHistoryDialogState extends State<_ChatHistoryDialog> {
         side: const BorderSide(color: AndyColors.border),
       ),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 520, maxHeight: 540),
+        constraints: const BoxConstraints(maxWidth: 560, maxHeight: 580),
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(
@@ -564,6 +648,28 @@ class _ChatHistoryDialogState extends State<_ChatHistoryDialog> {
                 ],
               ),
               const SizedBox(height: 8),
+              Row(
+                children: [
+                  _HistoryTabPill(
+                    label: 'Active ($activeCount)',
+                    active: !_showArchived,
+                    onTap: () => setState(() {
+                      _showArchived = false;
+                      _selectedTag = null;
+                    }),
+                  ),
+                  const SizedBox(width: 6),
+                  _HistoryTabPill(
+                    label: 'Archived ($archivedCount)',
+                    active: _showArchived,
+                    onTap: () => setState(() {
+                      _showArchived = true;
+                      _selectedTag = null;
+                    }),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
               TextField(
                 autofocus: true,
                 onChanged: (v) => setState(() => _query = v),
@@ -572,7 +678,7 @@ class _ChatHistoryDialogState extends State<_ChatHistoryDialog> {
                   fontSize: 13.5,
                 ),
                 decoration: InputDecoration(
-                  hintText: 'Search chats by title or folder...',
+                  hintText: 'Search chats by title, folder, or tag...',
                   hintStyle: const TextStyle(color: AndyColors.textDim),
                   prefixIcon: const Icon(
                     Icons.search_rounded,
@@ -592,13 +698,37 @@ class _ChatHistoryDialogState extends State<_ChatHistoryDialog> {
                   ),
                 ),
               ),
+              if (availableTags.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    _HistoryTabPill(
+                      label: 'All',
+                      active: effectiveTag == null,
+                      onTap: () => setState(() => _selectedTag = null),
+                    ),
+                    for (final tag in availableTags)
+                      _HistoryTabPill(
+                        label: '#$tag',
+                        active: effectiveTag == tag,
+                        onTap: () => setState(() {
+                          _selectedTag = effectiveTag == tag ? null : tag;
+                        }),
+                      ),
+                  ],
+                ),
+              ],
               const SizedBox(height: 10),
               Expanded(
                 child: chats.isEmpty
-                    ? const Center(
+                    ? Center(
                         child: Text(
-                          'No saved chats yet.',
-                          style: TextStyle(
+                          _showArchived
+                              ? 'No archived chats.'
+                              : 'No saved chats yet.',
+                          style: const TextStyle(
                             color: AndyColors.textDim,
                             fontSize: 13,
                           ),
@@ -661,8 +791,68 @@ class _ChatHistoryDialogState extends State<_ChatHistoryDialog> {
                                             fontSize: 11,
                                           ),
                                         ),
+                                        if (chat.tags.isNotEmpty) ...[
+                                          const SizedBox(height: 5),
+                                          Wrap(
+                                            spacing: 4,
+                                            runSpacing: 4,
+                                            children: [
+                                              for (final t in chat.tags)
+                                                Container(
+                                                  padding: const EdgeInsets.symmetric(
+                                                    horizontal: 6,
+                                                    vertical: 2,
+                                                  ),
+                                                  decoration: BoxDecoration(
+                                                    color: AndyColors.accentSoft,
+                                                    borderRadius:
+                                                        BorderRadius.circular(5),
+                                                    border: Border.all(
+                                                      color: AndyColors
+                                                          .accentBorder,
+                                                    ),
+                                                  ),
+                                                  child: Text(
+                                                    '#$t',
+                                                    style: const TextStyle(
+                                                      color: AndyColors.accent,
+                                                      fontSize: 10,
+                                                      fontWeight: FontWeight.w600,
+                                                    ),
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
+                                        ],
                                       ],
                                     ),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Tags',
+                                    icon: const Icon(
+                                      Icons.label_outline_rounded,
+                                      size: 15,
+                                      color: AndyColors.textMuted,
+                                    ),
+                                    onPressed: () => _editTags(chat),
+                                  ),
+                                  IconButton(
+                                    tooltip:
+                                        chat.archived ? 'Unarchive' : 'Archive',
+                                    icon: Icon(
+                                      chat.archived
+                                          ? Icons.unarchive_outlined
+                                          : Icons.archive_outlined,
+                                      size: 15,
+                                      color: AndyColors.textMuted,
+                                    ),
+                                    onPressed: () async {
+                                      await widget.controller.setChatArchived(
+                                        chat.id,
+                                        !chat.archived,
+                                      );
+                                      if (mounted) setState(() {});
+                                    },
                                   ),
                                   IconButton(
                                     tooltip: 'Rename',
@@ -695,6 +885,44 @@ class _ChatHistoryDialogState extends State<_ChatHistoryDialog> {
                       ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HistoryTabPill extends StatelessWidget {
+  const _HistoryTabPill({
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(999),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(
+          color: active ? AndyColors.accentSoft : AndyColors.bgCode,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: active ? AndyColors.accent : AndyColors.border,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11.5,
+            fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+            color: active ? AndyColors.accent : AndyColors.textMuted,
           ),
         ),
       ),

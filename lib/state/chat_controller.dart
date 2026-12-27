@@ -69,8 +69,11 @@ class ChatController extends ChangeNotifier {
   String _chatId = '${DateTime.now().millisecondsSinceEpoch}';
   String _chatTitle = 'New Chat';
   bool _isCustomTitle = false;
+  bool _isChatArchived = false;
+  List<String> _chatTags = const [];
   List<SavedChatSummary> _savedChats = const [];
   List<SlashCommandItem> _availableCommands = const [
+    SlashCommandItem(name: 'new', description: 'Start a fresh chat'),
     SlashCommandItem(name: 'compact', description: 'Summarize context'),
     SlashCommandItem(name: 'handoff', description: 'Save Girru-style handoff note'),
     SlashCommandItem(name: 'memory', description: 'Inspect workspace memory files'),
@@ -143,6 +146,18 @@ class ChatController extends ChangeNotifier {
   }
   bool get isConnecting => _isConnecting;
   bool get isBusy => _isBusy;
+  String get busyPhaseLabel {
+    final raw = _activeAssistantMsg?.thinking?.phaseLabel.trim() ?? '';
+    return raw.isEmpty ? 'Working' : raw;
+  }
+  double get busyElapsedSeconds {
+    final elapsed = _activeAssistantMsg?.thinking?.elapsedSeconds;
+    if (elapsed != null && elapsed > 0) return elapsed;
+    final sw = _thinkingStopwatch;
+    if (sw != null) return sw.elapsedMilliseconds / 1000.0;
+    return 0;
+  }
+  int get activeChatCount => _savedChats.where((c) => !c.archived).length;
   String? get connectionError => _connectionError;
   String? get sessionId => _sessionId;
   ModelPreset get selectedModel => _selectedModel;
@@ -342,6 +357,8 @@ class ChatController extends ChangeNotifier {
         messages: List.of(_messages),
         sessionId: _sessionId,
         isCustomTitle: _isCustomTitle,
+        archived: _isChatArchived,
+        tags: List.of(_chatTags),
       ),
     );
     await refreshSavedChats();
@@ -361,6 +378,8 @@ class ChatController extends ChangeNotifier {
     _chatId = rec.id;
     _chatTitle = rec.title;
     _isCustomTitle = rec.isCustomTitle;
+    _isChatArchived = rec.archived;
+    _chatTags = List.of(rec.tags);
     if (rec.cwd.isNotEmpty && await Directory(rec.cwd).exists()) {
       _cwd = rec.cwd;
     }
@@ -384,6 +403,30 @@ class ChatController extends ChangeNotifier {
       notifyListeners();
     }
     await _historyStore.renameChat(id, trimmed);
+    await refreshSavedChats();
+  }
+
+  Future<void> setChatArchived(String id, bool archived) async {
+    if (id == _chatId) {
+      _isChatArchived = archived;
+      notifyListeners();
+    }
+    await _historyStore.setArchived(id, archived);
+    await refreshSavedChats();
+  }
+
+  Future<void> setChatTags(String id, List<String> tags) async {
+    final clean = <String>[];
+    final seen = <String>{};
+    for (final raw in tags) {
+      final t = raw.trim().toLowerCase();
+      if (t.isNotEmpty && seen.add(t)) clean.add(t);
+    }
+    if (id == _chatId) {
+      _chatTags = clean;
+      notifyListeners();
+    }
+    await _historyStore.setTags(id, clean);
     await refreshSavedChats();
   }
 
@@ -448,6 +491,8 @@ class ChatController extends ChangeNotifier {
     _chatId = '${DateTime.now().millisecondsSinceEpoch}';
     _chatTitle = 'New Chat';
     _isCustomTitle = false;
+    _isChatArchived = false;
+    _chatTags = const [];
     _sessionId = null;
     _lastAppliedModelId = null;
     _lastRoutedSummary = null;
@@ -615,6 +660,34 @@ class ChatController extends ChangeNotifier {
 
     if (text.toLowerCase() == '/memory') {
       await _runLocalMemoryList();
+      return;
+    }
+
+    const cliOnlyCommands = {
+      '/mcp',
+      '/plugin',
+      '/plugins',
+      '/settings',
+      '/theme',
+      '/usage',
+      '/credits',
+      '/help',
+      '/login',
+      '/logout',
+      '/doctor',
+    };
+    final firstToken = text.split(RegExp(r'\s+')).first.toLowerCase();
+    if (cliOnlyCommands.contains(firstToken)) {
+      _messages.add(ChatMessage(id: _nextMsgId(), isUser: true, text: text));
+      _messages.add(
+        ChatMessage(
+          id: _nextMsgId(),
+          isUser: false,
+          text:
+              '`$firstToken` is an interactive **`agy` terminal command** and is not handled over Andy Desktop ACP.\n\nOpen a terminal and run:\n```bash\nagy\n```\nThen run `$firstToken` inside the terminal session.',
+        ),
+      );
+      notifyListeners();
       return;
     }
 
