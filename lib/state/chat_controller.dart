@@ -96,6 +96,7 @@ class ChatController extends ChangeNotifier {
   RemoteWebServer? _remoteServer;
   DateTime? _fallbackUntil;
   Stopwatch? _thinkingStopwatch;
+  final ValueNotifier<double> elapsedSecondsNotifier = ValueNotifier<double>(0.0);
   ChatMessage? _activeAssistantMsg;
   int _msgSeq = 0;
 
@@ -343,17 +344,26 @@ class ChatController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _upsertSavedChatSummary(SavedChatSummary summary) {
+    final next = _savedChats.where((c) => c.id != summary.id).toList()
+      ..add(summary);
+    next.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    _savedChats = next;
+    notifyListeners();
+  }
+
   Future<void> _saveCurrentChat() async {
     if (_messages.isEmpty) return;
     if (!_isCustomTitle) {
       _chatTitle = SmartChatNamer.generateTitle(_messages, cwd: _cwd);
     }
+    final now = DateTime.now();
     await _historyStore.saveChat(
       SavedChatRecord(
         id: _chatId,
         title: _chatTitle,
         cwd: _cwd,
-        updatedAt: DateTime.now(),
+        updatedAt: now,
         messages: List.of(_messages),
         sessionId: _sessionId,
         isCustomTitle: _isCustomTitle,
@@ -361,7 +371,18 @@ class ChatController extends ChangeNotifier {
         tags: List.of(_chatTags),
       ),
     );
-    await refreshSavedChats();
+    _upsertSavedChatSummary(
+      SavedChatSummary(
+        id: _chatId,
+        title: _chatTitle,
+        cwd: _cwd,
+        updatedAt: now,
+        messageCount: _messages.length,
+        isCustomTitle: _isCustomTitle,
+        archived: _isChatArchived,
+        tags: List.of(_chatTags),
+      ),
+    );
   }
 
   Future<void> loadSavedChat(String id) async {
@@ -400,19 +421,49 @@ class ChatController extends ChangeNotifier {
     if (id == _chatId) {
       _chatTitle = trimmed;
       _isCustomTitle = true;
-      notifyListeners();
     }
+    final idx = _savedChats.indexWhere((c) => c.id == id);
+    if (idx >= 0) {
+      final prev = _savedChats[idx];
+      final next = List<SavedChatSummary>.of(_savedChats);
+      next[idx] = SavedChatSummary(
+        id: prev.id,
+        title: trimmed,
+        cwd: prev.cwd,
+        updatedAt: prev.updatedAt,
+        messageCount: prev.messageCount,
+        isCustomTitle: true,
+        archived: prev.archived,
+        tags: prev.tags,
+      );
+      _savedChats = next;
+    }
+    notifyListeners();
     await _historyStore.renameChat(id, trimmed);
-    await refreshSavedChats();
   }
 
   Future<void> setChatArchived(String id, bool archived) async {
     if (id == _chatId) {
       _isChatArchived = archived;
-      notifyListeners();
     }
+    final idx = _savedChats.indexWhere((c) => c.id == id);
+    if (idx >= 0) {
+      final prev = _savedChats[idx];
+      final next = List<SavedChatSummary>.of(_savedChats);
+      next[idx] = SavedChatSummary(
+        id: prev.id,
+        title: prev.title,
+        cwd: prev.cwd,
+        updatedAt: prev.updatedAt,
+        messageCount: prev.messageCount,
+        isCustomTitle: prev.isCustomTitle,
+        archived: archived,
+        tags: prev.tags,
+      );
+      _savedChats = next;
+    }
+    notifyListeners();
     await _historyStore.setArchived(id, archived);
-    await refreshSavedChats();
   }
 
   Future<void> setChatTags(String id, List<String> tags) async {
@@ -424,19 +475,35 @@ class ChatController extends ChangeNotifier {
     }
     if (id == _chatId) {
       _chatTags = clean;
-      notifyListeners();
     }
+    final idx = _savedChats.indexWhere((c) => c.id == id);
+    if (idx >= 0) {
+      final prev = _savedChats[idx];
+      final next = List<SavedChatSummary>.of(_savedChats);
+      next[idx] = SavedChatSummary(
+        id: prev.id,
+        title: prev.title,
+        cwd: prev.cwd,
+        updatedAt: prev.updatedAt,
+        messageCount: prev.messageCount,
+        isCustomTitle: prev.isCustomTitle,
+        archived: prev.archived,
+        tags: clean,
+      );
+      _savedChats = next;
+    }
+    notifyListeners();
     await _historyStore.setTags(id, clean);
-    await refreshSavedChats();
   }
 
   Future<void> deleteSavedChat(String id) async {
     await _historyStore.deleteChat(id);
+    _savedChats = _savedChats.where((c) => c.id != id).toList();
     if (id == _chatId) {
       await newChat();
       return;
     }
-    await refreshSavedChats();
+    notifyListeners();
   }
 
   Future<void> editAndResend(String messageId, String newText) async {
@@ -1305,14 +1372,15 @@ class ChatController extends ChangeNotifier {
 
   void _startBusyState(ChatMessage msg) {
     _isBusy = true;
+    elapsedSecondsNotifier.value = 0.0;
     _thinkingStopwatch = Stopwatch()..start();
     _thinkingTimer?.cancel();
     _thinkingTimer = Timer.periodic(const Duration(milliseconds: 100), (_) {
       final thinking = msg.thinking;
       if (thinking != null && thinking.isLive && _thinkingStopwatch != null) {
-        thinking.elapsedSeconds =
-            _thinkingStopwatch!.elapsedMilliseconds / 1000.0;
-        notifyListeners();
+        final secs = _thinkingStopwatch!.elapsedMilliseconds / 1000.0;
+        thinking.elapsedSeconds = secs;
+        elapsedSecondsNotifier.value = secs;
       }
     });
   }
@@ -1323,6 +1391,7 @@ class ChatController extends ChangeNotifier {
     _thinkingTimer = null;
     _thinkingStopwatch?.stop();
     _thinkingStopwatch = null;
+    elapsedSecondsNotifier.value = 0.0;
   }
 
   void _finishAssistantTurn(
@@ -1807,6 +1876,7 @@ class ChatController extends ChangeNotifier {
     unawaited(_remoteServer?.stop());
     _thinkingTimer?.cancel();
     _fallbackResetTimer?.cancel();
+    elapsedSecondsNotifier.dispose();
     _cancelPendingPermissions();
     final hadAskpass = _askpassServer != null;
     unawaited(_askpassServer?.dispose());

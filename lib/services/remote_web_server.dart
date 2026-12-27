@@ -28,6 +28,7 @@ class RemoteWebServer {
   Timer? _throttleTimer;
   DateTime _lastBroadcast = DateTime.fromMillisecondsSinceEpoch(0);
   bool _lastBusy = false;
+  String? _lastPayload;
 
   bool get isRunning => _isRunning;
   String? get token => _token;
@@ -279,6 +280,8 @@ class RemoteWebServer {
     _lastBroadcast = DateTime.now();
     _lastBusy = controller.isBusy;
     final payload = jsonEncode(_buildSnapshot());
+    if (payload == _lastPayload) return;
+    _lastPayload = payload;
     for (final ws in _clients.toList()) {
       try {
         ws.add(payload);
@@ -460,6 +463,16 @@ class RemoteWebServer {
 
   let firstLoad = true;
   let hasPendingAtt = false;
+  let localElapsed = 0;
+  let localBusyLabel = 'Working';
+  let localBackend = '';
+  let localQueued = 0;
+  let busyTimer = null;
+  function updateBadge() {
+    const tLabel = localElapsed >= 60 ? Math.floor(localElapsed / 60) + 'm ' + (localElapsed % 60) + 's' : localElapsed + 's';
+    const bText = busyTimer ? (localBusyLabel + ' · ' + tLabel + ' · ') : '';
+    badgeEl.textContent = bText + localBackend + (localQueued ? ' · ' + localQueued + ' queued' : '');
+  }
   if (window.visualViewport) {
     const syncVp = () => {
       document.body.style.height = window.visualViewport.height + 'px';
@@ -494,10 +507,17 @@ class RemoteWebServer {
     const s = JSON.parse(ev.data);
     if (s.type !== 'state') return;
     hdrEl.classList.toggle('busy', !!s.isBusy);
-    const secs = Number(s.busyElapsed || 0);
-    const tLabel = secs >= 60 ? Math.floor(secs / 60) + 'm ' + (secs % 60) + 's' : secs + 's';
-    const bText = s.isBusy ? ((s.busyLabel || 'Working') + ' · ' + tLabel + ' · ') : '';
-    badgeEl.textContent = bText + s.backend + (s.queuedCount ? ' · ' + s.queuedCount + ' queued' : '');
+    localElapsed = Number(s.busyElapsed || 0);
+    localBusyLabel = s.busyLabel || 'Working';
+    localBackend = s.backend || '';
+    localQueued = Number(s.queuedCount || 0);
+    if (s.isBusy && !busyTimer) {
+      busyTimer = setInterval(() => { localElapsed++; updateBadge(); }, 1000);
+    } else if (!s.isBusy && busyTimer) {
+      clearInterval(busyTimer);
+      busyTimer = null;
+    }
+    updateBadge();
     busyDots.style.display = s.isBusy ? 'inline-flex' : 'none';
     stopBtn.style.display = s.isBusy ? 'inline-block' : 'none';
     sendBtn.textContent = s.isBusy ? 'Queue' : 'Send';

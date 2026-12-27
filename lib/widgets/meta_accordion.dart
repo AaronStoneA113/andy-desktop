@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
@@ -17,6 +19,7 @@ class _ThinkingMetaBoxState extends State<ThinkingMetaBox>
     with SingleTickerProviderStateMixin {
   bool _open = false;
   late final AnimationController _glowController;
+  Timer? _tickTimer;
 
   @override
   void initState() {
@@ -39,15 +42,23 @@ class _ThinkingMetaBoxState extends State<ThinkingMetaBox>
       if (!_glowController.isAnimating) {
         _glowController.repeat(reverse: true);
       }
+      _tickTimer ??= Timer.periodic(const Duration(milliseconds: 200), (_) {
+        if (mounted && widget.thinking.isLive) {
+          setState(() {});
+        }
+      });
     } else {
       if (_glowController.isAnimating) {
         _glowController.stop();
       }
+      _tickTimer?.cancel();
+      _tickTimer = null;
     }
   }
 
   @override
   void dispose() {
+    _tickTimer?.cancel();
     _glowController.dispose();
     super.dispose();
   }

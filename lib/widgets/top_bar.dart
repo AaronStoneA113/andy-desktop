@@ -27,6 +27,8 @@ class _AndyTopBarState extends State<AndyTopBar>
   OverlayEntry? _modelOverlay;
   OverlayEntry? _remoteOverlay;
   late final AnimationController _pulseController;
+  static const _windowChannel = MethodChannel('com.andy.desktop/window');
+  bool _isMaximized = false;
 
   @override
   void initState() {
@@ -36,6 +38,43 @@ class _AndyTopBarState extends State<AndyTopBar>
       duration: const Duration(milliseconds: 1300),
     );
     _syncPulse();
+    _syncMaximized();
+  }
+
+  Future<void> _syncMaximized() async {
+    try {
+      final res = await _windowChannel.invokeMethod<bool>('isMaximized');
+      if (mounted && res != null) {
+        setState(() => _isMaximized = res);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _startWindowDrag() async {
+    try {
+      await _windowChannel.invokeMethod<void>('startDrag');
+    } catch (_) {}
+  }
+
+  Future<void> _minimizeWindow() async {
+    try {
+      await _windowChannel.invokeMethod<void>('minimize');
+    } catch (_) {}
+  }
+
+  Future<void> _toggleMaximizeWindow() async {
+    try {
+      final res = await _windowChannel.invokeMethod<bool>('toggleMaximize');
+      if (mounted) {
+        setState(() => _isMaximized = res ?? !_isMaximized);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _closeWindow() async {
+    try {
+      await _windowChannel.invokeMethod<void>('close');
+    } catch (_) {}
   }
 
   @override
@@ -230,21 +269,27 @@ class _AndyTopBarState extends State<AndyTopBar>
     return Stack(
       clipBehavior: Clip.none,
       children: [
-        Container(
-          height: 50,
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          decoration: const BoxDecoration(
-            color: AndyColors.bgSurface,
-            border: Border(
-              bottom: BorderSide(color: AndyColors.border, width: 1),
+        GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onPanStart: (_) => _startWindowDrag(),
+          onDoubleTap: _toggleMaximizeWindow,
+          child: Container(
+            height: 48,
+            padding: const EdgeInsets.only(left: 16, right: 6),
+            decoration: const BoxDecoration(
+              color: AndyColors.bgSurface,
+              border: Border(
+                bottom: BorderSide(color: AndyColors.border, width: 1),
+              ),
             ),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Row(
-                children: [
-                  AntigravityLogo(size: 20, isWorking: ctrl.isBusy),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Row(
+                  children: [
+                    RepaintBoundary(
+                      child: AntigravityLogo(size: 20, isWorking: ctrl.isBusy),
+                    ),
                   const SizedBox(width: 8),
                   const Text(
                     'Andy',
@@ -420,18 +465,109 @@ class _AndyTopBarState extends State<AndyTopBar>
                     isPrimary: true,
                     onTap: ctrl.isConnecting ? null : () => ctrl.newChat(),
                   ),
+                  const SizedBox(width: 8),
+                  Container(
+                    width: 1,
+                    height: 18,
+                    color: AndyColors.border,
+                  ),
+                  const SizedBox(width: 4),
+                  _WindowControlButton(
+                    tooltip: 'Minimize',
+                    icon: Icons.remove_rounded,
+                    onTap: _minimizeWindow,
+                  ),
+                  _WindowControlButton(
+                    tooltip: _isMaximized ? 'Restore' : 'Maximize',
+                    icon: _isMaximized
+                        ? Icons.filter_none_rounded
+                        : Icons.crop_square_rounded,
+                    iconSize: _isMaximized ? 11.5 : 13.5,
+                    onTap: _toggleMaximizeWindow,
+                  ),
+                  _WindowControlButton(
+                    tooltip: 'Close',
+                    icon: Icons.close_rounded,
+                    isClose: true,
+                    onTap: _closeWindow,
+                  ),
                 ],
               ),
             ],
+          ),
           ),
         ),
         Positioned(
           left: 0,
           right: 0,
           bottom: 0,
-          child: TopEdgeShimmer(isBusy: ctrl.isBusy),
+          child: RepaintBoundary(
+            child: TopEdgeShimmer(isBusy: ctrl.isBusy),
+          ),
         ),
       ],
+    );
+  }
+}
+
+class _WindowControlButton extends StatefulWidget {
+  const _WindowControlButton({
+    required this.tooltip,
+    required this.icon,
+    required this.onTap,
+    this.iconSize = 15,
+    this.isClose = false,
+  });
+
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback onTap;
+  final double iconSize;
+  final bool isClose;
+
+  @override
+  State<_WindowControlButton> createState() => _WindowControlButtonState();
+}
+
+class _WindowControlButtonState extends State<_WindowControlButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = _hovered
+        ? (widget.isClose ? AndyColors.red : AndyColors.bgUser)
+        : Colors.transparent;
+    final fg = _hovered
+        ? (widget.isClose ? Colors.white : AndyColors.textUser)
+        : AndyColors.textMuted;
+
+    return Tooltip(
+      message: widget.tooltip,
+      decoration: BoxDecoration(
+        color: AndyColors.bgSurface,
+        border: Border.all(color: AndyColors.border),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      textStyle: const TextStyle(color: AndyColors.textUser, fontSize: 11),
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            width: 30,
+            height: 28,
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            alignment: Alignment.center,
+            child: Icon(widget.icon, size: widget.iconSize, color: fg),
+          ),
+        ),
+      ),
     );
   }
 }

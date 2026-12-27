@@ -46,6 +46,15 @@ class _AndyComposerState extends State<AndyComposer> {
   final List<String> _promptHistory = [];
   int _historyCursor = -1;
   String _draftBeforeHistory = '';
+  final Map<String, bool> _attachmentExistsCache = {};
+
+  bool _cachedImageExists(AttachmentItem item) {
+    if (!item.isImage || item.path.isEmpty) return false;
+    return _attachmentExistsCache.putIfAbsent(
+      item.path,
+      () => File(item.path).existsSync(),
+    );
+  }
 
   List<String> _cachedWorkspaceFiles = const [];
   String? _cachedWorkspaceCwd;
@@ -657,7 +666,15 @@ class _AndyComposerState extends State<AndyComposer> {
                               for (int i = 0; i < ctrl.attachments.length; i++)
                                 _AttachmentChip(
                                   item: ctrl.attachments[i],
-                                  onRemove: () => ctrl.removeAttachmentAt(i),
+                                  hasImgFile: _cachedImageExists(
+                                    ctrl.attachments[i],
+                                  ),
+                                  onRemove: () {
+                                    _attachmentExistsCache.remove(
+                                      ctrl.attachments[i].path,
+                                    );
+                                    ctrl.removeAttachmentAt(i);
+                                  },
                                 ),
                             ],
                           ),
@@ -771,9 +788,12 @@ class _AndyComposerState extends State<AndyComposer> {
                                   const SizedBox(width: 8),
                                 ],
                                 if (isBusy) ...[
-                                  _BusyDots(
-                                    label: ctrl.busyPhaseLabel,
-                                    elapsedSeconds: ctrl.busyElapsedSeconds,
+                                  RepaintBoundary(
+                                    child: _BusyDots(
+                                      label: ctrl.busyPhaseLabel,
+                                      elapsedNotifier:
+                                          ctrl.elapsedSecondsNotifier,
+                                    ),
                                   ),
                                   const SizedBox(width: 10),
                                 ],
@@ -867,11 +887,11 @@ class _AndyComposerState extends State<AndyComposer> {
 class _BusyDots extends StatefulWidget {
   const _BusyDots({
     required this.label,
-    required this.elapsedSeconds,
+    required this.elapsedNotifier,
   });
 
   final String label;
-  final double elapsedSeconds;
+  final ValueNotifier<double> elapsedNotifier;
 
   @override
   State<_BusyDots> createState() => _BusyDotsState();
@@ -898,10 +918,6 @@ class _BusyDotsState extends State<_BusyDots>
 
   @override
   Widget build(BuildContext context) {
-    final secs = widget.elapsedSeconds.floor();
-    final elapsedText = secs >= 60
-        ? '${secs ~/ 60}m ${secs % 60}s'
-        : '${secs}s';
     final cleanLabel = widget.label.length > 26
         ? '${widget.label.substring(0, 25)}...'
         : widget.label;
@@ -942,13 +958,22 @@ class _BusyDotsState extends State<_BusyDots>
           },
         ),
         const SizedBox(width: 8),
-        Text(
-          '$cleanLabel · $elapsedText',
-          style: const TextStyle(
-            fontSize: 11.5,
-            fontWeight: FontWeight.w500,
-            color: AndyColors.textMuted,
-          ),
+        ValueListenableBuilder<double>(
+          valueListenable: widget.elapsedNotifier,
+          builder: (context, elapsed, _) {
+            final secs = elapsed.floor();
+            final elapsedText = secs >= 60
+                ? '${secs ~/ 60}m ${secs % 60}s'
+                : '${secs}s';
+            return Text(
+              '$cleanLabel · $elapsedText',
+              style: const TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+                color: AndyColors.textMuted,
+              ),
+            );
+          },
         ),
       ],
     );
@@ -956,15 +981,18 @@ class _BusyDotsState extends State<_BusyDots>
 }
 
 class _AttachmentChip extends StatelessWidget {
-  const _AttachmentChip({required this.item, required this.onRemove});
+  const _AttachmentChip({
+    required this.item,
+    required this.hasImgFile,
+    required this.onRemove,
+  });
 
   final AttachmentItem item;
+  final bool hasImgFile;
   final VoidCallback onRemove;
 
   @override
   Widget build(BuildContext context) {
-    final hasImgFile =
-        item.isImage && item.path.isNotEmpty && File(item.path).existsSync();
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
