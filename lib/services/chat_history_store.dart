@@ -25,6 +25,14 @@ class SavedChatSummary {
   final bool isCustomTitle;
   final bool archived;
   final List<String> tags;
+
+  static const int staleAfterDays = 21;
+
+  bool isStale({DateTime? now}) {
+    if (archived) return false;
+    final ref = now ?? DateTime.now();
+    return ref.difference(updatedAt).inDays >= staleAfterDays;
+  }
 }
 
 class SavedChatRecord {

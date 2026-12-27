@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../models/chat_models.dart';
@@ -17,10 +17,10 @@ class AndyTopBar extends StatefulWidget {
   final ChatController controller;
 
   @override
-  State<AndyTopBar> createState() => _AndyTopBarState();
+  State<AndyTopBar> createState() => AndyTopBarState();
 }
 
-class _AndyTopBarState extends State<AndyTopBar>
+class AndyTopBarState extends State<AndyTopBar>
     with SingleTickerProviderStateMixin {
   final LayerLink _modelLink = LayerLink();
   final LayerLink _remoteLink = LayerLink();
@@ -212,6 +212,15 @@ class _AndyTopBarState extends State<AndyTopBar>
     _remoteOverlay?.remove();
     _remoteOverlay = null;
   }
+
+  bool dismissOverlays() {
+    final hadOverlay = _modelOverlay != null || _remoteOverlay != null;
+    _removeModelOverlay();
+    _removeRemoteOverlay();
+    return hadOverlay;
+  }
+
+  Future<void> openHistoryDialog() => _openHistoryDialog();
 
   Future<void> _openHistoryDialog() async {
     await widget.controller.refreshSavedChats();
@@ -920,12 +929,60 @@ class _ChatHistoryDialogState extends State<_ChatHistoryDialog> {
                                           ),
                                         ),
                                         const SizedBox(height: 3),
-                                        Text(
-                                          '${chat.messageCount} msgs · ${_formatAge(chat.updatedAt)}',
-                                          style: const TextStyle(
-                                            color: AndyColors.textDim,
-                                            fontSize: 11,
-                                          ),
+                                        Row(
+                                          children: [
+                                            Text(
+                                              '${chat.messageCount} msgs · ${_formatAge(chat.updatedAt)}',
+                                              style: const TextStyle(
+                                                color: AndyColors.textDim,
+                                                fontSize: 11,
+                                              ),
+                                            ),
+                                            if (chat.isStale()) ...[
+                                              const SizedBox(width: 6),
+                                              Tooltip(
+                                                message:
+                                                    'Unvisited for ${SavedChatSummary.staleAfterDays}+ days',
+                                                decoration: BoxDecoration(
+                                                  color: AndyColors.bgSurface,
+                                                  border: Border.all(
+                                                    color: AndyColors.border,
+                                                  ),
+                                                  borderRadius:
+                                                      BorderRadius.circular(6),
+                                                ),
+                                                textStyle: const TextStyle(
+                                                  color: AndyColors.textUser,
+                                                  fontSize: 11,
+                                                ),
+                                                child: Container(
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                        horizontal: 5,
+                                                        vertical: 1,
+                                                      ),
+                                                  decoration: BoxDecoration(
+                                                    color: AndyColors.accentSoft,
+                                                    borderRadius:
+                                                        BorderRadius.circular(4),
+                                                    border: Border.all(
+                                                      color: AndyColors
+                                                          .accentBorder,
+                                                    ),
+                                                  ),
+                                                  child: const Text(
+                                                    'Stale',
+                                                    style: TextStyle(
+                                                      color: AndyColors.accent,
+                                                      fontSize: 9.5,
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ],
                                         ),
                                         if (chat.tags.isNotEmpty) ...[
                                           const SizedBox(height: 5),

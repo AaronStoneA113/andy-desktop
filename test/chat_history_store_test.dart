@@ -76,4 +76,34 @@ void main() {
     expect(await store.listChats(), isEmpty);
     expect(File(p.join(tmpDir.path, 'chat-1.json')).existsSync(), false);
   });
+
+  test('SavedChatSummary.isStale marks unarchived 21d+ chats only', () {
+    final now = DateTime(2026, 12, 27);
+    final fresh = SavedChatSummary(
+      id: 'fresh',
+      title: 'Fresh',
+      cwd: '/tmp',
+      updatedAt: now.subtract(const Duration(days: 20)),
+      messageCount: 2,
+    );
+    final stale = SavedChatSummary(
+      id: 'stale',
+      title: 'Stale',
+      cwd: '/tmp',
+      updatedAt: now.subtract(const Duration(days: 21)),
+      messageCount: 2,
+    );
+    final archivedOld = SavedChatSummary(
+      id: 'archived',
+      title: 'Archived',
+      cwd: '/tmp',
+      updatedAt: now.subtract(const Duration(days: 40)),
+      messageCount: 2,
+      archived: true,
+    );
+
+    expect(fresh.isStale(now: now), isFalse);
+    expect(stale.isStale(now: now), isTrue);
+    expect(archivedOld.isStale(now: now), isFalse);
+  });
 }

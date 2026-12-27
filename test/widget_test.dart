@@ -9,7 +9,7 @@ import 'package:andy/widgets/markdown_view.dart';
 import 'package:andy/widgets/message_list.dart';
 import 'package:andy/widgets/meta_accordion.dart';
 import 'package:andy/widgets/welcome_screen.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

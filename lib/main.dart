@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:desktop_drop/desktop_drop.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
@@ -62,6 +62,9 @@ class _AndyChatScreenState extends State<AndyChatScreen> {
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _composerController = TextEditingController();
   final FocusNode _composerFocusNode = FocusNode();
+  final GlobalKey<AndyTopBarState> _topBarKey = GlobalKey<AndyTopBarState>();
+  final GlobalKey<AndyComposerState> _composerKey =
+      GlobalKey<AndyComposerState>();
 
   bool _isDraggingOver = false;
   bool _showScrollBottom = false;
@@ -142,8 +145,50 @@ class _AndyChatScreenState extends State<AndyChatScreen> {
 
   bool _handleGlobalKeyEvent(KeyEvent event) {
     if (!mounted || event is! KeyDownEvent) return false;
-    if (_composerFocusNode.hasFocus) return false;
     if (ModalRoute.of(context)?.isCurrent != true) return false;
+
+    final kb = HardwareKeyboard.instance;
+    final onlyCtrl = kb.isControlPressed &&
+        !kb.isAltPressed &&
+        !kb.isMetaPressed &&
+        !kb.isShiftPressed;
+    final noMods = !kb.isControlPressed &&
+        !kb.isAltPressed &&
+        !kb.isMetaPressed &&
+        !kb.isShiftPressed;
+
+    if (onlyCtrl && event.logicalKey == LogicalKeyboardKey.keyK) {
+      if (!_controller.isConnecting) {
+        _topBarKey.currentState?.dismissOverlays();
+        unawaited(_topBarKey.currentState?.openHistoryDialog());
+      }
+      return true;
+    }
+
+    if (onlyCtrl && event.logicalKey == LogicalKeyboardKey.keyN) {
+      if (!_controller.isConnecting) {
+        _topBarKey.currentState?.dismissOverlays();
+        unawaited(_controller.newChat());
+        _composerFocusNode.requestFocus();
+      }
+      return true;
+    }
+
+    if (noMods && event.logicalKey == LogicalKeyboardKey.escape) {
+      if (_topBarKey.currentState?.dismissOverlays() == true) {
+        return true;
+      }
+      if (_composerKey.currentState?.dismissPopup() == true) {
+        return true;
+      }
+      if (_controller.isBusy) {
+        _controller.stopGeneration();
+        return true;
+      }
+      return false;
+    }
+
+    if (_composerFocusNode.hasFocus) return false;
 
     final primaryCtx = FocusManager.instance.primaryFocus?.context;
     if (primaryCtx != null &&
@@ -152,12 +197,7 @@ class _AndyChatScreenState extends State<AndyChatScreen> {
       return false;
     }
 
-    final kb = HardwareKeyboard.instance;
-    if (event.logicalKey == LogicalKeyboardKey.keyV &&
-        kb.isControlPressed &&
-        !kb.isAltPressed &&
-        !kb.isMetaPressed &&
-        !kb.isShiftPressed) {
+    if (event.logicalKey == LogicalKeyboardKey.keyV && onlyCtrl) {
       _composerFocusNode.requestFocus();
       unawaited(_pasteFromGlobalClipboard());
       return true;
@@ -313,7 +353,7 @@ class _AndyChatScreenState extends State<AndyChatScreen> {
                 ThinkingHaloOverlay(isBusy: _controller.isBusy),
                 Column(
                   children: [
-                    AndyTopBar(controller: _controller),
+                    AndyTopBar(key: _topBarKey, controller: _controller),
                     Expanded(
                       child: _controller.messages.isEmpty
                           ? WelcomeScreen(
@@ -326,6 +366,7 @@ class _AndyChatScreenState extends State<AndyChatScreen> {
                             ),
                     ),
                     AndyComposer(
+                      key: _composerKey,
                       controller: _controller,
                       isDraggingOver: _isDraggingOver,
                       textController: _composerController,

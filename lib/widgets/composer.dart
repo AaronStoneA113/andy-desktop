@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
@@ -27,10 +27,10 @@ class AndyComposer extends StatefulWidget {
   final FocusNode? inputFocusNode;
 
   @override
-  State<AndyComposer> createState() => _AndyComposerState();
+  State<AndyComposer> createState() => AndyComposerState();
 }
 
-class _AndyComposerState extends State<AndyComposer> {
+class AndyComposerState extends State<AndyComposer> {
   late final TextEditingController _textController;
   late final bool _ownsTextController;
   late final FocusNode _inputFocusNode;
@@ -225,6 +225,12 @@ class _AndyComposerState extends State<AndyComposer> {
       _inputFocusNode.dispose();
     }
     super.dispose();
+  }
+
+  bool dismissPopup() {
+    if (_activePopup == null && _activePopupKind == null) return false;
+    _closePopup();
+    return true;
   }
 
   void _closePopup() {
