@@ -59,7 +59,9 @@ if cb.wait_is_uris_available():
         final outPath = p.join(outDir, 'clipboard-$ts.png');
         final res = await Process.run('osascript', [
           '-e',
-          'try\nset imgData to the clipboard as «class PNGf»\nset f to open for access POSIX file "$outPath" with write permission\nwrite imgData to f\nclose access f\nreturn "$outPath"\non error\nreturn ""\nend try',
+          'on run argv\nset outPath to item 1 of argv\ntry\nset imgData to the clipboard as «class PNGf»\nset f to open for access POSIX file outPath with write permission\nwrite imgData to f\nclose access f\nreturn outPath\non error\nreturn ""\nend try\nend run',
+          '--',
+          outPath,
         ]);
         if (res.exitCode == 0 && (res.stdout as String).trim().isNotEmpty) {
           if (await File(outPath).exists()) return outPath;
@@ -71,11 +73,18 @@ if cb.wait_is_uris_available():
         await Directory(outDir).create(recursive: true);
         final ts = DateTime.now().millisecondsSinceEpoch;
         final outPath = p.join(outDir, 'clipboard-$ts.png');
-        final res = await Process.run('powershell', [
-          '-NoProfile',
-          '-Command',
-          '\$img = Get-Clipboard -Format Image; if (\$img -ne \$null) { \$img.Save("$outPath", [System.Drawing.Imaging.ImageFormat]::Png); Write-Output "$outPath" }',
-        ]);
+        final res = await Process.run(
+          'powershell',
+          [
+            '-NoProfile',
+            '-Command',
+            r'$img = Get-Clipboard -Format Image; if ($img -ne $null) { $img.Save($env:ANDY_OUT_PATH, [System.Drawing.Imaging.ImageFormat]::Png); Write-Output $env:ANDY_OUT_PATH }',
+          ],
+          environment: {
+            ...Platform.environment,
+            'ANDY_OUT_PATH': outPath,
+          },
+        );
         if (res.exitCode == 0 && (res.stdout as String).trim().isNotEmpty) {
           if (await File(outPath).exists()) return outPath;
         }

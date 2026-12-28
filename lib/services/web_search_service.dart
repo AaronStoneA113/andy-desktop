@@ -215,18 +215,51 @@ class WebSearchService {
     }
   }
 
+  Future<Uri> _resolvePublicRedirects(Uri uri, {int maxHops = 5}) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    try {
+      var current = uri;
+      for (var hop = 0; hop <= maxHops; hop++) {
+        if (!await resolvesToPublicAddress(current)) {
+          throw ArgumentError('Blocked non-public or unsupported URL.');
+        }
+        final req = await client.getUrl(current);
+        req.followRedirects = false;
+        req.headers.set(
+          HttpHeaders.userAgentHeader,
+          'Mozilla/5.0 (X11; Linux x86_64) AndyDesktop/1.0',
+        );
+        final res = await req.close().timeout(const Duration(seconds: 8));
+        final location = res.headers.value(HttpHeaders.locationHeader);
+        if (res.isRedirect && location != null) {
+          await res.drain<void>();
+          if (hop == maxHops) {
+            throw HttpException('Too many redirects', uri: current);
+          }
+          current = current.resolve(location);
+          continue;
+        }
+        await res.drain<void>();
+        return current;
+      }
+      throw HttpException('Too many redirects', uri: current);
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   Future<String> fetchPageText(String url, {int maxChars = 5000}) async {
     final uri = Uri.tryParse(url.trim());
     if (uri == null || !isPublicHttpUrl(uri)) {
       throw ArgumentError('Only public http/https URLs are supported.');
     }
-    if (_scraplingHandler == null &&
-        _getHandler == null &&
-        !await resolvesToPublicAddress(uri)) {
-      throw ArgumentError('Only public http/https URLs are supported.');
+    var targetUri = uri;
+    if (_scraplingHandler == null && _getHandler == null) {
+      targetUri = await _resolvePublicRedirects(uri);
     }
-    final md = await _fetchWithScrapling(uri);
-    final text = (md != null && md.isNotEmpty) ? md : stripHtml(await _get(uri));
+    final md = await _fetchWithScrapling(targetUri);
+    final text =
+        (md != null && md.isNotEmpty) ? md : stripHtml(await _get(targetUri));
     return text.length > maxChars ? '${text.substring(0, maxChars)}...' : text;
   }
 

@@ -17,7 +17,13 @@ class AskpassServer {
 
   Future<void> start() async {
     if (_server != null || Platform.isWindows) return;
-    final dir = await Directory.systemTemp.createTemp('andy_askpass_');
+    final runtimeDir = Platform.environment['XDG_RUNTIME_DIR'];
+    final baseDir = (runtimeDir != null &&
+            runtimeDir.isNotEmpty &&
+            await Directory(runtimeDir).exists())
+        ? Directory(runtimeDir)
+        : Directory.systemTemp;
+    final dir = await baseDir.createTemp('andy_askpass_');
     await Process.run('chmod', ['700', dir.path]);
     final sockPath = '${dir.path}/askpass.sock';
     final server = await ServerSocket.bind(

@@ -110,17 +110,42 @@ class RemoteWebServer {
     return generated;
   }
 
+  bool _constantTimeEquals(String a, String b) {
+    final ab = utf8.encode(a);
+    final bb = utf8.encode(b);
+    if (ab.length != bb.length) return false;
+    var diff = 0;
+    for (var i = 0; i < ab.length; i++) {
+      diff |= ab[i] ^ bb[i];
+    }
+    return diff == 0;
+  }
+
   bool _isAuthorized(HttpRequest req) {
     final t = _token;
     if (t == null || t.isEmpty) return false;
     final queryToken = req.uri.queryParameters['token'];
-    if (queryToken == t) return true;
+    if (queryToken != null && _constantTimeEquals(queryToken, t)) return true;
     final auth = req.headers.value(HttpHeaders.authorizationHeader);
-    if (auth == 'Bearer $t') return true;
+    if (auth != null && _constantTimeEquals(auth, 'Bearer $t')) return true;
     for (final c in req.cookies) {
-      if (c.name == 'andy_remote' && c.value == t) return true;
+      if (c.name == 'andy_remote' && _constantTimeEquals(c.value, t)) {
+        return true;
+      }
     }
     return false;
+  }
+
+  bool _isAllowedOrigin(HttpRequest req) {
+    final origin = req.headers.value('origin');
+    if (origin == null || origin.isEmpty) return true;
+    final originUri = Uri.tryParse(origin);
+    if (originUri == null) return false;
+    final hostHeader = req.headers.value(HttpHeaders.hostHeader);
+    if (hostHeader == null || hostHeader.isEmpty) return false;
+    final expectedHost = Uri.tryParse('http://$hostHeader')?.host.toLowerCase();
+    if (expectedHost == null || expectedHost.isEmpty) return false;
+    return originUri.host.toLowerCase() == expectedHost;
   }
 
   Future<void> _serveLoop(HttpServer server) async {
@@ -133,6 +158,12 @@ class RemoteWebServer {
       }
 
       if (req.uri.path == '/ws' && WebSocketTransformer.isUpgradeRequest(req)) {
+        if (!_isAllowedOrigin(req)) {
+          req.response.statusCode = HttpStatus.forbidden;
+          req.response.write('Forbidden origin');
+          await req.response.close();
+          continue;
+        }
         final ws = await WebSocketTransformer.upgrade(req);
         _clients.add(ws);
         ws.add(jsonEncode(_buildSnapshot()));
@@ -228,8 +259,10 @@ class RemoteWebServer {
       final rawName = map['name'] as String? ?? 'mobile-image.png';
       if (rawData.isEmpty) return;
       final b64 = rawData.contains(',') ? rawData.split(',').last : rawData;
+      const maxDecodedBytes = 10 * 1024 * 1024;
+      if (b64.length > (maxDecodedBytes * 4 ~/ 3) + 4) return;
       final bytes = base64Decode(b64);
-      if (bytes.isEmpty) return;
+      if (bytes.isEmpty || bytes.length > maxDecodedBytes) return;
 
       final dir = Directory(p.join(AppConfig.stateDir, 'clipboard'));
       await dir.create(recursive: true);
@@ -495,15 +528,15 @@ class RemoteWebServer {
     });
   }
   function esc(s) {
-    return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
   }
   function renderMd(raw) {
     let out = esc(raw);
     out = out.replace(/```[\w-]*\n([\s\S]*?)```/g, (_, c) => '<pre><button class="copy-btn" onclick="copyCode(this)">Copy</button><code>' + c + '</code></pre>');
     out = out.replace(/^###?\s+(.+)$/gm, '<h3>$1</h3>');
     out = out.replace(/^- (.+)$/gm, '<div class="li"><span class="bul">•</span><span>$1</span></div>');
-    out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '<a class="link-pill" href="$2" target="_blank" rel="noopener">$1</a>');
-    out = out.replace(/\[([^\]]+)\]\((file:\/\/[^)]+)\)/g, '<span class="link-pill">$1</span>');
+    out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s"']+)\)/g, '<a class="link-pill" href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    out = out.replace(/\[([^\]]+)\]\((file:\/\/[^)\s"']+)\)/g, '<span class="link-pill">$1</span>');
     out = out.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
     out = out.replace(/`([^`\n]+)`/g, '<code>$1</code>');
     return out.replace(/\n/g, '<br>').replace(/<\/div><br>/g, '</div>').replace(/<\/h3><br>/g, '</h3>');
