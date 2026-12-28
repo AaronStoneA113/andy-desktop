@@ -30,9 +30,45 @@ class WebSearchService {
   final WebGetHandler? _getHandler;
   final ScraplingFetchHandler? _scraplingHandler;
 
+  static bool _isPublicIpv4Bytes(List<int> b) {
+    if (b.length != 4) return false;
+    if (b[0] == 0 || b[0] == 10 || b[0] == 127) return false;
+    if (b[0] == 100 && b[1] >= 64 && b[1] <= 127) return false;
+    if (b[0] == 169 && b[1] == 254) return false;
+    if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return false;
+    if (b[0] == 192 && b[1] == 168) return false;
+    if (b[0] >= 224) return false;
+    return true;
+  }
+
+  static bool isPublicAddress(InternetAddress ip) {
+    if (ip.isLoopback || ip.isLinkLocal || ip.isMulticast) return false;
+    final b = ip.rawAddress;
+    if (ip.type == InternetAddressType.IPv4 && b.length == 4) {
+      return _isPublicIpv4Bytes(b);
+    }
+    if (ip.type == InternetAddressType.IPv6 && b.length == 16) {
+      final isUnspecified = b.every((byte) => byte == 0);
+      if (isUnspecified) return false;
+      if ((b[0] & 0xfe) == 0xfc) return false;
+      if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return false;
+      final isIpv4Mapped = b.sublist(0, 10).every((byte) => byte == 0) &&
+          b[10] == 0xff &&
+          b[11] == 0xff;
+      if (isIpv4Mapped) {
+        return _isPublicIpv4Bytes(b.sublist(12, 16));
+      }
+      return true;
+    }
+    return false;
+  }
+
   static bool isPublicHttpUrl(Uri uri) {
     if (uri.scheme != 'http' && uri.scheme != 'https') return false;
-    final host = uri.host.toLowerCase();
+    var host = uri.host.toLowerCase();
+    if (host.startsWith('[') && host.endsWith(']')) {
+      host = host.substring(1, host.length - 1);
+    }
     if (host.isEmpty) return false;
     if (host == 'localhost' ||
         host.endsWith('.local') ||
@@ -42,17 +78,26 @@ class WebSearchService {
       return false;
     }
     final ip = InternetAddress.tryParse(host);
-    if (ip != null) {
-      if (ip.isLoopback || ip.isLinkLocal) return false;
-      final b = ip.rawAddress;
-      if (ip.type == InternetAddressType.IPv4 && b.length == 4) {
-        if (b[0] == 10) return false;
-        if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return false;
-        if (b[0] == 192 && b[1] == 168) return false;
-        if (b[0] == 100 && b[1] >= 64 && b[1] <= 127) return false;
-      }
-    }
+    if (ip != null && !isPublicAddress(ip)) return false;
     return true;
+  }
+
+  static Future<bool> resolvesToPublicAddress(Uri uri) async {
+    if (!isPublicHttpUrl(uri)) return false;
+    var host = uri.host.toLowerCase();
+    if (host.startsWith('[') && host.endsWith(']')) {
+      host = host.substring(1, host.length - 1);
+    }
+    final parsed = InternetAddress.tryParse(host);
+    if (parsed != null) return isPublicAddress(parsed);
+    try {
+      final addresses = await InternetAddress.lookup(host)
+          .timeout(const Duration(seconds: 4));
+      if (addresses.isEmpty) return false;
+      return addresses.every(isPublicAddress);
+    } catch (_) {
+      return false;
+    }
   }
 
   static bool needsWebContext(String prompt) {
@@ -82,33 +127,48 @@ class WebSearchService {
   Future<String> _get(Uri uri) async {
     final handler = _getHandler;
     if (handler != null) return handler(uri);
-    if (!isPublicHttpUrl(uri)) {
-      throw const HttpException('Blocked non-public or unsupported URL');
-    }
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
     try {
-      final req = await client.getUrl(uri);
-      req.headers.set(
-        HttpHeaders.userAgentHeader,
-        'Mozilla/5.0 (X11; Linux x86_64) AndyDesktop/1.0',
-      );
-      final res = await req.close().timeout(const Duration(seconds: 8));
-      if (res.statusCode < 200 || res.statusCode >= 400) {
-        throw HttpException('HTTP ${res.statusCode}', uri: uri);
-      }
-      final chunks = <int>[];
-      const maxBytes = 512 * 1024;
-      await for (final chunk in res) {
-        final remaining = maxBytes - chunks.length;
-        if (remaining <= 0) break;
-        if (chunk.length <= remaining) {
-          chunks.addAll(chunk);
-        } else {
-          chunks.addAll(chunk.sublist(0, remaining));
-          break;
+      var current = uri;
+      for (var hop = 0; hop <= 5; hop++) {
+        if (!await resolvesToPublicAddress(current)) {
+          throw const HttpException('Blocked non-public or unsupported URL');
         }
+        final req = await client.getUrl(current);
+        req.followRedirects = false;
+        req.headers.set(
+          HttpHeaders.userAgentHeader,
+          'Mozilla/5.0 (X11; Linux x86_64) AndyDesktop/1.0',
+        );
+        final res = await req.close().timeout(const Duration(seconds: 8));
+        if (res.isRedirect &&
+            res.headers.value(HttpHeaders.locationHeader) != null) {
+          await res.drain<void>();
+          if (hop == 5) {
+            throw HttpException('Too many redirects', uri: current);
+          }
+          final loc = res.headers.value(HttpHeaders.locationHeader)!;
+          current = current.resolve(loc);
+          continue;
+        }
+        if (res.statusCode < 200 || res.statusCode >= 400) {
+          throw HttpException('HTTP ${res.statusCode}', uri: current);
+        }
+        final chunks = <int>[];
+        const maxBytes = 512 * 1024;
+        await for (final chunk in res) {
+          final remaining = maxBytes - chunks.length;
+          if (remaining <= 0) break;
+          if (chunk.length <= remaining) {
+            chunks.addAll(chunk);
+          } else {
+            chunks.addAll(chunk.sublist(0, remaining));
+            break;
+          }
+        }
+        return utf8.decode(chunks, allowMalformed: true);
       }
-      return utf8.decode(chunks, allowMalformed: true);
+      throw HttpException('Too many redirects', uri: current);
     } finally {
       client.close(force: true);
     }
@@ -158,6 +218,11 @@ class WebSearchService {
   Future<String> fetchPageText(String url, {int maxChars = 5000}) async {
     final uri = Uri.tryParse(url.trim());
     if (uri == null || !isPublicHttpUrl(uri)) {
+      throw ArgumentError('Only public http/https URLs are supported.');
+    }
+    if (_scraplingHandler == null &&
+        _getHandler == null &&
+        !await resolvesToPublicAddress(uri)) {
       throw ArgumentError('Only public http/https URLs are supported.');
     }
     final md = await _fetchWithScrapling(uri);

@@ -141,13 +141,40 @@ class LocalTools {
     return args;
   }
 
+  static String _resolveExistingRealPath(String path) {
+    var current = p.normalize(p.absolute(path));
+    final trailing = <String>[];
+    while (true) {
+      final type = FileSystemEntity.typeSync(current, followLinks: false);
+      if (type != FileSystemEntityType.notFound) {
+        try {
+          final real = File(current).resolveSymbolicLinksSync();
+          return trailing.isEmpty
+              ? real
+              : p.normalize(p.joinAll([real, ...trailing.reversed]));
+        } catch (_) {
+          return path;
+        }
+      }
+      final parent = p.dirname(current);
+      if (parent == current) return path;
+      trailing.add(p.basename(current));
+      current = parent;
+    }
+  }
+
   static String? resolveWithinWorkspace(String cwd, String rawTarget) {
     final base = p.normalize(p.absolute(cwd));
     final trimmed = rawTarget.trim().isEmpty ? '.' : rawTarget.trim();
     final resolved = p.normalize(
       p.isAbsolute(trimmed) ? trimmed : p.join(base, trimmed),
     );
-    if (resolved == base || p.isWithin(base, resolved)) {
+    if (resolved != base && !p.isWithin(base, resolved)) {
+      return null;
+    }
+    final realBase = _resolveExistingRealPath(base);
+    final realResolved = _resolveExistingRealPath(resolved);
+    if (realResolved == realBase || p.isWithin(realBase, realResolved)) {
       return resolved;
     }
     return null;

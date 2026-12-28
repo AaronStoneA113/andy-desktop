@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:andy/services/local_tools.dart';
 import 'package:andy/services/web_search_service.dart';
 
@@ -42,6 +45,33 @@ void main() {
         LocalTools.resolveWithinWorkspace('/tmp/proj', '/etc/passwd'),
         isNull,
       );
+    });
+
+    test('resolveWithinWorkspace blocks symlinks escaping cwd', () async {
+      final tmp = await Directory.systemTemp.createTemp('andy_ws_guard_');
+      final outside = await Directory.systemTemp.createTemp('andy_ws_out_');
+      try {
+        final insideFile = File(p.join(tmp.path, 'real.txt'))
+          ..writeAsStringSync('ok');
+        final outsideFile = File(p.join(outside.path, 'secret.txt'))
+          ..writeAsStringSync('nope');
+        final badLink = Link(p.join(tmp.path, 'escape.txt'))
+          ..createSync(outsideFile.path);
+        final goodLink = Link(p.join(tmp.path, 'alias.txt'))
+          ..createSync(insideFile.path);
+
+        expect(
+          LocalTools.resolveWithinWorkspace(tmp.path, badLink.path),
+          isNull,
+        );
+        expect(
+          LocalTools.resolveWithinWorkspace(tmp.path, goodLink.path),
+          goodLink.path,
+        );
+      } finally {
+        await tmp.delete(recursive: true);
+        await outside.delete(recursive: true);
+      }
     });
 
     test('formatCodeburnSummary parses codeburn overview JSON', () {
@@ -102,6 +132,39 @@ void main() {
         throwsArgumentError,
       );
       expect(called, isFalse);
+    });
+
+    test('blocks IPv6 private, link-local, and IPv4-mapped addresses', () {
+      expect(
+        WebSearchService.isPublicHttpUrl(Uri.parse('http://[::1]:8080/x')),
+        isFalse,
+      );
+      expect(
+        WebSearchService.isPublicHttpUrl(Uri.parse('http://[fd00::1]/x')),
+        isFalse,
+      );
+      expect(
+        WebSearchService.isPublicHttpUrl(
+          Uri.parse('http://[::ffff:127.0.0.1]/x'),
+        ),
+        isFalse,
+      );
+      expect(
+        WebSearchService.isPublicHttpUrl(Uri.parse('http://169.254.169.254/')),
+        isFalse,
+      );
+      expect(
+        WebSearchService.isPublicHttpUrl(Uri.parse('http://100.64.0.1/')),
+        isFalse,
+      );
+      expect(
+        WebSearchService.isPublicHttpUrl(Uri.parse('http://0.0.0.0/')),
+        isFalse,
+      );
+      expect(
+        WebSearchService.isPublicHttpUrl(Uri.parse('https://example.com/a')),
+        isTrue,
+      );
     });
   });
 }
