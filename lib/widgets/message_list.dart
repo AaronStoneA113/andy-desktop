@@ -152,11 +152,11 @@ class _UserMessageRow extends StatelessWidget {
                     onTap: () => _openEditDialog(context),
                   ),
                 const SizedBox(width: 6),
-                const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 3),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 3),
                   child: Text(
-                    'ROY',
-                    style: TextStyle(
+                    controller.userDisplayName,
+                    style: const TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
                       letterSpacing: 0.7,

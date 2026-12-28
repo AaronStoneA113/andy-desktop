@@ -1293,6 +1293,8 @@ class _BackendBadge extends StatelessWidget {
     final mode = controller.backendMode;
     final isPrimary = mode == BackendMode.antigravity;
     final remaining = controller.fallbackRemaining;
+    final ctxRatio = controller.contextRatio;
+    final todayTokens = controller.todayUsage.totalTokens;
     final Color tint = switch (mode) {
       BackendMode.antigravity => AndyColors.textMuted,
       BackendMode.freellmapi => AndyColors.accent,
@@ -1306,10 +1308,16 @@ class _BackendBadge extends StatelessWidget {
               : remaining.inMinutes >= 1
               ? ' · ${remaining.inMinutes}m'
               : ' · ${remaining.inSeconds}s'
+        : (isPrimary && ctxRatio > 0
+              ? ' · ${(ctxRatio * 100).round()}%'
+              : '');
+    final usageHint = todayTokens > 0 ? '\nToday fallback tokens: $todayTokens' : '';
+    final ctxHint = controller.contextSize > 0
+        ? '\nContext: ${controller.contextUsed} / ${controller.contextSize}'
         : '';
     final tooltip = isPrimary
-        ? 'Active backend: Antigravity (click to switch)'
-        : 'Running on ${controller.activeBackendLabel}. Click to switch backend.';
+        ? 'Active backend: Antigravity (click to switch)$ctxHint$usageHint'
+        : 'Running on ${controller.activeBackendLabel}. Click to switch backend.$usageHint';
 
     return Tooltip(
       message: tooltip,

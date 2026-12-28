@@ -18,8 +18,8 @@ class WelcomeScreen extends StatelessWidget {
   static const _starters = <(String, String)>[
     ('Check git diff', '/diff'),
     ('Plan a feature', '/plan '),
-    ('Summarize recent notes', 'Summarize my recent notes in memory/.'),
-    ('Check connected devices', 'Check connected adb devices right now.'),
+    ('Check usage', '/usage'),
+    ('Summarize workspace', 'Summarize this workspace structure and recent changes.'),
   ];
 
   @override
@@ -40,10 +40,10 @@ class WelcomeScreen extends StatelessWidget {
                 isWorking: controller.isConnecting || controller.isBusy,
               ),
               const SizedBox(height: 18),
-              const Text(
-                'Hey Roy, what are we building?',
+              Text(
+                'Hey ${controller.userGreetingName}, what are we building?',
                 textAlign: TextAlign.center,
-                style: TextStyle(
+                style: const TextStyle(
                   fontSize: 22,
                   fontWeight: FontWeight.w700,
                   color: AndyColors.textUser,

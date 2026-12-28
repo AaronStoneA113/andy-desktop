@@ -11,3 +11,5 @@ linux/flutter/ephemeral/
 macos/Flutter/ephemeral/
 windows/flutter/ephemeral/
 design-demo.html
+.flutter-plugins-dependencies
+.idea/

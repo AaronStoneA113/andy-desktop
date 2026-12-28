@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'app_config.dart';
+
 import '../models/chat_models.dart';
 
 class SavedChatSummary {
@@ -154,8 +156,7 @@ class ChatHistoryStore {
     if (_overrideDirPath != null) {
       return Directory(_overrideDirPath);
     }
-    final home = Platform.environment['HOME'] ?? '/tmp';
-    return Directory(p.join(home, '.local', 'state', 'andy', 'chats'));
+    return Directory(p.join(AppConfig.stateDir, 'chats'));
   }
 
   Future<void> saveChat(SavedChatRecord record) async {

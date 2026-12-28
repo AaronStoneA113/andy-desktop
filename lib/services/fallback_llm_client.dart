@@ -2,7 +2,17 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
+
+import 'app_config.dart';
+
 enum FallbackProvider { freellmapi, ollama }
+
+typedef FallbackUsageCallback = void Function(
+  int promptTokens,
+  int completionTokens, {
+  required bool estimated,
+});
 
 class FallbackMessage {
   const FallbackMessage({required this.role, required this.content});
@@ -75,6 +85,7 @@ class FallbackLlmClient {
     required List<FallbackMessage> messages,
     required void Function(String chunk) onChunk,
     FallbackProvider? preferredProvider,
+    FallbackUsageCallback? onUsage,
   }) async {
     final order = preferredProvider == FallbackProvider.ollama
         ? const [FallbackProvider.ollama, FallbackProvider.freellmapi]
@@ -89,6 +100,7 @@ class FallbackLlmClient {
             model: 'auto',
             messages: messages,
             onChunk: onChunk,
+            onUsage: onUsage,
           );
           return FallbackProvider.freellmapi;
         } else {
@@ -97,6 +109,7 @@ class FallbackLlmClient {
             model: ollamaModel,
             messages: messages,
             onChunk: onChunk,
+            onUsage: onUsage,
           );
           return FallbackProvider.ollama;
         }
@@ -111,22 +124,25 @@ class FallbackLlmClient {
   }
 
   Future<String?> _readFreellmapiKey() async {
-    final home = Platform.environment['HOME'] ?? '';
-    if (home.isEmpty) return null;
-    final file = File('$home/.local/state/andy/freellmapi_key');
+    final file = File(p.join(AppConfig.stateDir, 'freellmapi_key'));
     if (!await file.exists()) return null;
     final key = (await file.readAsString()).trim();
     return key.isEmpty ? null : key;
   }
+
+  int _estimateTokens(String text) => text.isEmpty ? 0 : (text.length / 4).ceil();
 
   Future<void> _streamOpenAiCompatible({
     required String url,
     required String model,
     required List<FallbackMessage> messages,
     required void Function(String chunk) onChunk,
+    FallbackUsageCallback? onUsage,
   }) async {
     final apiKey = await _readFreellmapiKey();
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+    var reportedUsage = false;
+    final completionBuf = StringBuffer();
     try {
       final req = await client.postUrl(Uri.parse(url));
       req.headers.contentType = ContentType.json;
@@ -137,6 +153,7 @@ class FallbackLlmClient {
         jsonEncode({
           'model': model,
           'stream': true,
+          'stream_options': {'include_usage': true},
           'messages': messages.map((m) => m.toJson()).toList(),
         }),
       );
@@ -157,6 +174,15 @@ class FallbackLlmClient {
         if (data == '[DONE]') break;
         try {
           final json = jsonDecode(data) as Map<String, dynamic>;
+          final usage = json['usage'];
+          if (usage is Map<String, dynamic> && onUsage != null) {
+            final pt = (usage['prompt_tokens'] as num?)?.toInt() ?? 0;
+            final ct = (usage['completion_tokens'] as num?)?.toInt() ?? 0;
+            if (pt > 0 || ct > 0) {
+              reportedUsage = true;
+              onUsage(pt, ct, estimated: false);
+            }
+          }
           final choices = json['choices'] as List<dynamic>?;
           if (choices == null || choices.isEmpty) continue;
           final delta =
@@ -164,9 +190,21 @@ class FallbackLlmClient {
                   as Map<String, dynamic>?;
           final content = delta?['content'] as String?;
           if (content != null && content.isNotEmpty) {
+            completionBuf.write(content);
             onChunk(content);
           }
         } catch (_) {}
+      }
+      if (!reportedUsage && onUsage != null) {
+        final promptChars = messages.fold<int>(
+          0,
+          (sum, m) => sum + m.content.length,
+        );
+        onUsage(
+          (promptChars / 4).ceil(),
+          _estimateTokens(completionBuf.toString()),
+          estimated: true,
+        );
       }
     } finally {
       client.close(force: true);
@@ -178,8 +216,11 @@ class FallbackLlmClient {
     required String model,
     required List<FallbackMessage> messages,
     required void Function(String chunk) onChunk,
+    FallbackUsageCallback? onUsage,
   }) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+    var reportedUsage = false;
+    final completionBuf = StringBuffer();
     try {
       final req = await client.postUrl(Uri.parse(url));
       req.headers.contentType = ContentType.json;
@@ -208,10 +249,32 @@ class FallbackLlmClient {
           final msg = json['message'] as Map<String, dynamic>?;
           final content = msg?['content'] as String?;
           if (content != null && content.isNotEmpty) {
+            completionBuf.write(content);
             onChunk(content);
           }
-          if (json['done'] == true) break;
+          if (json['done'] == true) {
+            if (onUsage != null) {
+              final pt = (json['prompt_eval_count'] as num?)?.toInt() ?? 0;
+              final ct = (json['eval_count'] as num?)?.toInt() ?? 0;
+              if (pt > 0 || ct > 0) {
+                reportedUsage = true;
+                onUsage(pt, ct, estimated: false);
+              }
+            }
+            break;
+          }
         } catch (_) {}
+      }
+      if (!reportedUsage && onUsage != null) {
+        final promptChars = messages.fold<int>(
+          0,
+          (sum, m) => sum + m.content.length,
+        );
+        onUsage(
+          (promptChars / 4).ceil(),
+          _estimateTokens(completionBuf.toString()),
+          estimated: true,
+        );
       }
     } finally {
       client.close(force: true);

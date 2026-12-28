@@ -1,9 +1,11 @@
 import 'dart:io';
 
 import 'package:andy/models/chat_models.dart';
+import 'package:andy/services/app_config.dart';
 import 'package:andy/services/askpass_server.dart';
 import 'package:andy/services/session_state_store.dart';
 import 'package:andy/services/smart_model_router.dart';
+import 'package:andy/services/web_search_service.dart';
 import 'package:andy/state/chat_controller.dart';
 import 'package:andy/widgets/markdown_view.dart';
 import 'package:andy/widgets/message_list.dart';
@@ -66,7 +68,7 @@ void main() {
       const MaterialApp(
         home: Scaffold(
           body: AndyMarkdownView(
-            markdown: '### Ready\nHello **Roy**.\n```bash\necho ok\n```',
+            markdown: '### Ready\nHello **world**.\n```bash\necho ok\n```',
           ),
         ),
       ),
@@ -157,7 +159,9 @@ void main() {
   testWidgets('WelcomeScreen renders greeting and populates starter', (
     tester,
   ) async {
-    final controller = ChatController();
+    final controller = ChatController(
+      config: AppConfig(userName: 'ALEX', defaultWorkspace: '/tmp'),
+    );
     String? picked;
 
     await tester.pumpWidget(
@@ -171,22 +175,25 @@ void main() {
       ),
     );
 
-    expect(find.text('Hey Roy, what are we building?'), findsOneWidget);
+    expect(find.text('Hey Alex, what are we building?'), findsOneWidget);
     await tester.tap(find.text('Check git diff'));
     await tester.pump();
     expect(picked, '/diff');
     controller.dispose();
   });
 
-  testWidgets('ChatMessageList aligns Roy right and Andy left', (tester) async {
+  testWidgets('ChatMessageList aligns user right and Andy left', (tester) async {
     tester.view.physicalSize = const Size(1100, 760);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    final controller = _FakeChatController([
-      ChatMessage(id: '1', isUser: true, text: 'hi'),
-      ChatMessage(id: '2', isUser: false, text: 'hello'),
-    ]);
+    final controller = _FakeChatController(
+      [
+        ChatMessage(id: '1', isUser: true, text: 'hi'),
+        ChatMessage(id: '2', isUser: false, text: 'hello'),
+      ],
+      config: AppConfig(userName: 'ALEX', defaultWorkspace: '/tmp'),
+    );
     final scrollController = ScrollController();
 
     await tester.pumpWidget(
@@ -200,9 +207,9 @@ void main() {
       ),
     );
 
-    final royBox = tester.getRect(find.text('ROY'));
+    final userBox = tester.getRect(find.text('ALEX'));
     final andyBox = tester.getRect(find.text('ANDY'));
-    expect(royBox.right, greaterThan(800));
+    expect(userBox.right, greaterThan(800));
     expect(andyBox.left, lessThan(200));
 
     scrollController.dispose();
@@ -221,7 +228,7 @@ void main() {
       'python3',
       [
         askpassScript,
-        '[sudo] password for roy:',
+        '[sudo] password for alex:',
       ],
       environment: {'ANDY_ASKPASS_SOCK': server.socketPath!},
     );
@@ -258,6 +265,56 @@ void main() {
     expect(await store.getLastSessionId('/tmp/projB'), 'sess-456');
   });
 
+  test('SessionStateStore records daily usage and prunes old entries', () async {
+    final tmpDir = await Directory.systemTemp.createTemp('andy_usage_test_');
+    addTearDown(() => tmpDir.delete(recursive: true));
+    final store = SessionStateStore(filePath: '${tmpDir.path}/state.json');
+
+    final today = DateTime(2026, 12, 28, 12);
+    await store.recordUsage(
+      backend: 'freellmapi',
+      promptTokens: 120,
+      completionTokens: 80,
+      now: today,
+    );
+    await store.recordUsage(
+      backend: 'ollama',
+      promptTokens: 50,
+      completionTokens: 25,
+      now: today,
+    );
+
+    final stats = await store.getTodayUsage(today);
+    expect(stats.requests, 2);
+    expect(stats.promptTokens, 170);
+    expect(stats.completionTokens, 105);
+    expect(stats.totalTokens, 275);
+    expect(stats.byBackend['freellmapi'], 200);
+    expect(stats.byBackend['ollama'], 75);
+  });
+
+  test('WebSearchService validates URLs and parses DuckDuckGo HTML', () async {
+    expect(WebSearchService.isPublicHttpUrl(Uri.parse('https://example.com')), isTrue);
+    expect(WebSearchService.isPublicHttpUrl(Uri.parse('http://127.0.0.1:8080')), isFalse);
+    expect(WebSearchService.isPublicHttpUrl(Uri.parse('http://192.168.1.5')), isFalse);
+    expect(WebSearchService.isPublicHttpUrl(Uri.parse('file:///etc/passwd')), isFalse);
+    expect(WebSearchService.needsWebContext('search the web for dart 3'), isTrue);
+    expect(WebSearchService.needsWebContext('fix padding in top bar'), isFalse);
+
+    const sampleHtml = '''
+      <div class="result">
+        <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fdocs">Example Docs</a>
+        <a class="result__snippet">Clean &amp; fast reference guide.</a>
+      </div>
+    ''';
+    final svc = WebSearchService(getHandler: (_) async => sampleHtml);
+    final results = await svc.search('example');
+    expect(results.length, 1);
+    expect(results.first.title, 'Example Docs');
+    expect(results.first.url, 'https://example.com/docs');
+    expect(results.first.snippet, 'Clean & fast reference guide.');
+  });
+
   test('ChatController shouldAutoCompact checks 70% usage threshold', () {
     final ctrl = _OnlineFakeController();
     ctrl.updateContextUsageForTest(500, 1000);
@@ -278,7 +335,7 @@ class _OnlineFakeController extends ChatController {
 }
 
 class _FakeChatController extends ChatController {
-  _FakeChatController(this._presetMessages);
+  _FakeChatController(this._presetMessages, {super.config});
 
   final List<ChatMessage> _presetMessages;
 

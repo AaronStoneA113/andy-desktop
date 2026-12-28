@@ -15,6 +15,7 @@ import '../services/fallback_llm_client.dart';
 import '../services/remote_web_server.dart';
 import '../services/session_state_store.dart';
 import '../services/smart_model_router.dart';
+import '../services/web_search_service.dart';
 
 enum BackendMode { antigravity, freellmapi, ollama, offline }
 
@@ -24,11 +25,20 @@ class ChatController extends ChangeNotifier {
     AskpassPromptHandler? onAskpassPrompt,
     VoidCallback? onOpenSetup,
     SessionStateStore? stateStore,
-  }) : defaultWorkspace = AppConfig.defaults().defaultWorkspace,
-       _cwd = initialCwd ?? AppConfig.defaults().defaultWorkspace,
+    AppConfig? config,
+    WebSearchService? webSearchService,
+  }) : _config = config ?? AppConfig.defaults(),
+       defaultWorkspace = (config ?? AppConfig.defaults()).defaultWorkspace,
+       _cwd = initialCwd ?? (config ?? AppConfig.defaults()).defaultWorkspace,
        _onAskpassPrompt = onAskpassPrompt,
        _onOpenSetup = onOpenSetup,
-       _stateStore = stateStore ?? SessionStateStore() {
+       _stateStore = stateStore ?? SessionStateStore(),
+       _webSearch = webSearchService ?? WebSearchService() {
+    _fallbackClient = FallbackLlmClient(
+      freellmapiBaseUrl: _config.freellmapiUrl,
+      ollamaBaseUrl: _config.ollamaUrl,
+      ollamaModel: _config.ollamaModel,
+    );
     _client = AcpClient(
       onNotification: _handleNotification,
       onServerRequest: _handleServerRequest,
@@ -36,12 +46,14 @@ class ChatController extends ChangeNotifier {
     );
   }
 
+  AppConfig _config;
   final String defaultWorkspace;
   late final AcpClient _client;
   final AskpassPromptHandler? _onAskpassPrompt;
   final VoidCallback? _onOpenSetup;
   final SessionStateStore _stateStore;
-  final FallbackLlmClient _fallbackClient = FallbackLlmClient();
+  final WebSearchService _webSearch;
+  late FallbackLlmClient _fallbackClient;
   AskpassServer? _askpassServer;
 
   String _cwd;
@@ -58,6 +70,9 @@ class ChatController extends ChangeNotifier {
   int _contextSize = 0;
   int _autoCompactedAtUsed = 0;
   bool _isAutoCompacting = false;
+  int _sessionPromptTokens = 0;
+  int _sessionCompletionTokens = 0;
+  DailyUsageStats _todayUsage = const DailyUsageStats();
 
   ModelPreset _selectedModel = ModelPreset.autoSmart;
   String? _lastRoutedSummary;
@@ -75,7 +90,10 @@ class ChatController extends ChangeNotifier {
   List<SlashCommandItem> _availableCommands = const [
     SlashCommandItem(name: 'new', description: 'Start a fresh chat'),
     SlashCommandItem(name: 'compact', description: 'Summarize context'),
-    SlashCommandItem(name: 'handoff', description: 'Save Girru-style handoff note'),
+    SlashCommandItem(name: 'usage', description: 'Show context and token usage'),
+    SlashCommandItem(name: 'web', description: 'Search the web via fallback'),
+    SlashCommandItem(name: 'fetch', description: 'Fetch text from a public URL'),
+    SlashCommandItem(name: 'handoff', description: 'Save session handoff note'),
     SlashCommandItem(name: 'memory', description: 'Inspect workspace memory files'),
     SlashCommandItem(name: 'remote', description: 'Show or toggle mobile web remote'),
     SlashCommandItem(name: 'setup', description: 'Open Andy Setup Wizard'),
@@ -171,8 +189,27 @@ class ChatController extends ChangeNotifier {
   List<SavedChatSummary> get savedChats => List.unmodifiable(_savedChats);
   List<SlashCommandItem> get availableCommands =>
       List.unmodifiable(_availableCommands);
+  int get contextUsed => _contextUsed;
+  int get contextSize => _contextSize;
+  double get contextRatio =>
+      _contextSize > 0 ? (_contextUsed / _contextSize).clamp(0.0, 1.0) : 0.0;
+  int get sessionPromptTokens => _sessionPromptTokens;
+  int get sessionCompletionTokens => _sessionCompletionTokens;
+  DailyUsageStats get todayUsage => _todayUsage;
+  String get userDisplayName => _config.userName.trim().isNotEmpty
+      ? _config.userName.trim().toUpperCase()
+      : 'YOU';
+  String get userGreetingName {
+    final raw = _config.userName.trim();
+    if (raw.isEmpty) return 'there';
+    if (raw == raw.toUpperCase() && raw.length > 1) {
+      return raw[0] + raw.substring(1).toLowerCase();
+    }
+    return raw;
+  }
+
   bool get isRemoteRunning => _remoteServer?.isRunning ?? false;
-  int get remotePort => _remoteServer?.port ?? 47832;
+  int get remotePort => _remoteServer?.port ?? _config.remotePort;
   String get remoteLocalUrl =>
       _remoteServer?.localUrl ?? 'http://127.0.0.1:$remotePort/';
   String? get remoteTailscaleUrl => _remoteServer?.tailscaleUrl;
@@ -180,6 +217,7 @@ class ChatController extends ChangeNotifier {
   Future<void> toggleRemoteServer() async {
     _remoteServer ??= RemoteWebServer(
       controller: this,
+      port: _config.remotePort,
       onStateChanged: notifyListeners,
     );
     if (_remoteServer!.isRunning) {
@@ -191,12 +229,22 @@ class ChatController extends ChangeNotifier {
   }
 
   Future<void> init() async {
-    unawaited(refreshSavedChats());
-    _remoteServer ??= RemoteWebServer(
-      controller: this,
-      onStateChanged: notifyListeners,
+    _config = await AppConfig.load();
+    _fallbackClient = FallbackLlmClient(
+      freellmapiBaseUrl: _config.freellmapiUrl,
+      ollamaBaseUrl: _config.ollamaUrl,
+      ollamaModel: _config.ollamaModel,
     );
-    unawaited(_remoteServer!.start());
+    _todayUsage = await _stateStore.getTodayUsage();
+    unawaited(refreshSavedChats());
+    if (_config.enableRemote) {
+      _remoteServer ??= RemoteWebServer(
+        controller: this,
+        port: _config.remotePort,
+        onStateChanged: notifyListeners,
+      );
+      unawaited(_remoteServer!.start());
+    }
     final fallbackState = await _stateStore.getFallbackState();
     if (fallbackState.until != null &&
         DateTime.now().isBefore(fallbackState.until!)) {
@@ -231,7 +279,9 @@ class ChatController extends ChangeNotifier {
 
     try {
       final askpassHandler = _onAskpassPrompt;
-      if (_askpassServer == null && askpassHandler != null) {
+      if (_askpassServer == null &&
+          askpassHandler != null &&
+          _config.enableAskpass) {
         _askpassServer = AskpassServer(onPrompt: askpassHandler);
         await _askpassServer!.start();
       }
@@ -730,13 +780,29 @@ class ChatController extends ChangeNotifier {
       return;
     }
 
+    if (text.toLowerCase() == '/usage') {
+      await _runLocalUsage();
+      return;
+    }
+
+    if (text.toLowerCase().startsWith('/web ')) {
+      final query = text.substring(5).trim();
+      await _runLocalWebSearch(query);
+      return;
+    }
+
+    if (text.toLowerCase().startsWith('/fetch ')) {
+      final url = text.substring(7).trim();
+      await _runLocalFetch(url);
+      return;
+    }
+
     const cliOnlyCommands = {
       '/mcp',
       '/plugin',
       '/plugins',
       '/settings',
       '/theme',
-      '/usage',
       '/credits',
       '/help',
       '/login',
@@ -970,6 +1036,10 @@ class ChatController extends ChangeNotifier {
       final history = <FallbackMessage>[
         FallbackMessage(role: 'system', content: sysPrompt),
       ];
+      final webCtx = await _maybeFetchWebContext(text, assistantMsg);
+      if (webCtx.isNotEmpty) {
+        history.add(FallbackMessage(role: 'system', content: webCtx));
+      }
       final recent = _messages
           .where((m) => m != assistantMsg && m.text.trim().isNotEmpty)
           .toList();
@@ -983,11 +1053,19 @@ class ChatController extends ChangeNotifier {
         );
       }
 
+      int usedPrompt = 0;
+      int usedCompletion = 0;
+      bool usedEstimated = false;
       final provider = await _fallbackClient.streamChat(
         messages: history,
         preferredProvider: _backendMode == BackendMode.ollama
             ? FallbackProvider.ollama
             : FallbackProvider.freellmapi,
+        onUsage: (pt, ct, {required estimated}) {
+          usedPrompt = pt;
+          usedCompletion = ct;
+          usedEstimated = estimated;
+        },
         onChunk: (chunk) {
           assistantMsg.text += chunk;
           notifyListeners();
@@ -997,6 +1075,19 @@ class ChatController extends ChangeNotifier {
       _backendMode = provider == FallbackProvider.freellmapi
           ? BackendMode.freellmapi
           : BackendMode.ollama;
+      if (usedPrompt > 0 || usedCompletion > 0) {
+        _sessionPromptTokens += usedPrompt;
+        _sessionCompletionTokens += usedCompletion;
+        _todayUsage = await _stateStore.recordUsage(
+          backend: _backendMode.name,
+          promptTokens: usedPrompt,
+          completionTokens: usedCompletion,
+        );
+        final tag = usedEstimated ? ' (est.)' : '';
+        assistantMsg.thinking?.steps.add(
+          'Tokens: $usedPrompt in / $usedCompletion out$tag',
+        );
+      }
     } catch (e) {
       _backendMode = BackendMode.offline;
       if (assistantMsg.text.isEmpty) {
@@ -1125,21 +1216,150 @@ class ChatController extends ChangeNotifier {
       ..writeln('\n**Open questions:**')
       ..writeln('- None');
 
-    final home = Platform.environment['HOME'] ?? '';
-    if (home.isNotEmpty) {
-      final dir = Directory(p.join(home, '.local/state/andy'));
-      if (!await dir.exists()) await dir.create(recursive: true);
-      await File(p.join(dir.path, 'last_handoff.md'))
-          .writeAsString(handoff.toString());
-    }
+    final stateDir = Directory(AppConfig.stateDir);
+    if (!await stateDir.exists()) await stateDir.create(recursive: true);
+    final handoffFile = File(p.join(stateDir.path, 'last_handoff.md'));
+    await handoffFile.writeAsString(handoff.toString());
 
     _messages.add(
       ChatMessage(
         id: _nextMsgId(),
         isUser: false,
-        text: '${handoff.toString()}\n\n*Saved to `~/.local/state/andy/last_handoff.md`*',
+        text: '${handoff.toString()}\n\n*Saved to `${handoffFile.path}`*',
       ),
     );
+    notifyListeners();
+  }
+
+  Future<String> _maybeFetchWebContext(
+    String text,
+    ChatMessage assistantMsg,
+  ) async {
+    if (!WebSearchService.needsWebContext(text)) return '';
+    try {
+      final directUrl = WebSearchService.extractFirstUrl(text);
+      if (directUrl != null) {
+        assistantMsg.thinking?.steps.add('Fetching ${directUrl.host}');
+        notifyListeners();
+        final pageText = await _webSearch.fetchPageText(directUrl.toString());
+        if (pageText.isEmpty) return '';
+        return 'Fetched page content from $directUrl:\n$pageText';
+      }
+      assistantMsg.thinking?.steps.add('Searching web for context');
+      notifyListeners();
+      final results = await _webSearch.search(text, maxResults: 4);
+      return WebSearchService.formatSearchContext(text, results);
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<void> _runLocalUsage() async {
+    _messages.add(ChatMessage(id: _nextMsgId(), isUser: true, text: '/usage'));
+    _todayUsage = await _stateStore.getTodayUsage();
+    final buf = StringBuffer('### Usage Summary\n');
+    buf.writeln('- **Active backend:** `$activeBackendLabel`');
+    if (_contextSize > 0) {
+      final pct = (contextRatio * 100).round();
+      buf.writeln('- **ACP context:** `$_contextUsed / $_contextSize` ($pct%)');
+    } else {
+      buf.writeln('- **ACP context:** waiting for first `usage_update`');
+    }
+    final rem = fallbackRemaining;
+    if (rem != null) {
+      buf.writeln('- **Fallback cooldown remaining:** `${rem.inMinutes}m ${rem.inSeconds % 60}s`');
+    }
+    buf.writeln(
+      '- **Session fallback tokens:** `$_sessionPromptTokens` in / `$_sessionCompletionTokens` out',
+    );
+    buf.writeln(
+      '- **Today fallback usage:** `${_todayUsage.requests}` requests, `${_todayUsage.totalTokens}` tokens',
+    );
+    if (_todayUsage.byBackend.isNotEmpty) {
+      final parts = _todayUsage.byBackend.entries
+          .map((e) => '`${e.key}`: ${e.value}')
+          .join(', ');
+      buf.writeln('- **By backend today:** $parts');
+    }
+    buf.writeln('\n*For Antigravity account quota, run `/usage` inside `agy` in a terminal.*');
+    _messages.add(
+      ChatMessage(id: _nextMsgId(), isUser: false, text: buf.toString()),
+    );
+    notifyListeners();
+  }
+
+  Future<void> _runLocalWebSearch(String query) async {
+    _messages.add(
+      ChatMessage(id: _nextMsgId(), isUser: true, text: '/web $query'),
+    );
+    if (query.isEmpty) {
+      _messages.add(
+        ChatMessage(
+          id: _nextMsgId(),
+          isUser: false,
+          text: 'Usage: `/web <search query>`',
+        ),
+      );
+      notifyListeners();
+      return;
+    }
+    try {
+      final results = await _webSearch.search(query, maxResults: 5);
+      if (results.isEmpty) {
+        _messages.add(
+          ChatMessage(
+            id: _nextMsgId(),
+            isUser: false,
+            text: 'No web results found for `$query`.',
+          ),
+        );
+      } else {
+        final buf = StringBuffer('### Web Results: `$query`\n');
+        for (var i = 0; i < results.length; i++) {
+          final r = results[i];
+          buf.writeln('${i + 1}. [${r.title}](${r.url})');
+          if (r.snippet.isNotEmpty) buf.writeln('   ${r.snippet}');
+        }
+        _messages.add(
+          ChatMessage(id: _nextMsgId(), isUser: false, text: buf.toString()),
+        );
+      }
+    } catch (e) {
+      _messages.add(
+        ChatMessage(
+          id: _nextMsgId(),
+          isUser: false,
+          text: 'Web search failed: `$e`',
+        ),
+      );
+    }
+    notifyListeners();
+  }
+
+  Future<void> _runLocalFetch(String url) async {
+    _messages.add(
+      ChatMessage(id: _nextMsgId(), isUser: true, text: '/fetch $url'),
+    );
+    try {
+      final text = await _webSearch.fetchPageText(url, maxChars: 2400);
+      _messages.add(
+        ChatMessage(
+          id: _nextMsgId(),
+          isUser: false,
+          text: text.isEmpty
+              ? 'No readable text extracted from `$url`.'
+              : '### Fetched `$url`\n\n$text',
+        ),
+      );
+    } catch (e) {
+      _messages.add(
+        ChatMessage(
+          id: _nextMsgId(),
+          isUser: false,
+          text: 'Fetch failed: `$e`',
+        ),
+      );
+    }
     notifyListeners();
   }
 

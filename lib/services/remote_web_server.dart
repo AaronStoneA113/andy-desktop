@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../models/chat_models.dart';
 import '../state/chat_controller.dart';
+import 'app_config.dart';
 
 class RemoteWebServer {
   RemoteWebServer({
@@ -91,8 +92,7 @@ class RemoteWebServer {
   }
 
   Future<String> _loadOrCreateToken() async {
-    final home = Platform.environment['HOME'] ?? '/tmp';
-    final file = File(p.join(home, '.local', 'state', 'andy', 'remote_token'));
+    final file = File(p.join(AppConfig.stateDir, 'remote_token'));
     if (await file.exists()) {
       final existing = (await file.readAsString()).trim();
       if (existing.length >= 24) return existing;
@@ -229,8 +229,7 @@ class RemoteWebServer {
       final bytes = base64Decode(b64);
       if (bytes.isEmpty) return;
 
-      final home = Platform.environment['HOME'] ?? '/tmp';
-      final dir = Directory(p.join(home, '.local', 'state', 'andy', 'clipboard'));
+      final dir = Directory(p.join(AppConfig.stateDir, 'clipboard'));
       await dir.create(recursive: true);
       final safeExt = p.extension(rawName).toLowerCase();
       final ext = {'.png', '.jpg', '.jpeg', '.webp', '.gif'}.contains(safeExt)
@@ -299,6 +298,11 @@ class RemoteWebServer {
       'busyLabel': controller.busyPhaseLabel,
       'busyElapsed': controller.busyElapsedSeconds.floor(),
       'backend': controller.backendMode.name,
+      'userLabel': controller.userDisplayName,
+      'contextUsed': controller.contextUsed,
+      'contextSize': controller.contextSize,
+      'fallbackRemainingSec': controller.fallbackRemaining?.inSeconds ?? 0,
+      'todayTokens': controller.todayUsage.totalTokens,
       'queuedCount': controller.queuedPrompts.length,
       'attachments': controller.attachments
           .map((a) => {'label': a.category.label, 'name': a.name})
@@ -579,7 +583,7 @@ class RemoteWebServer {
       wrap.className = 'msg ' + (m.isUser ? 'user' : 'andy');
       const meta = document.createElement('div');
       meta.className = 'meta';
-      meta.textContent = m.isUser ? 'ROY' : ('ANDY' + (m.modelLabel ? ' · ' + m.modelLabel : ''));
+      meta.textContent = m.isUser ? (s.userLabel || 'YOU') : ('ANDY' + (m.modelLabel ? ' · ' + m.modelLabel : ''));
       wrap.appendChild(meta);
       if (!m.isUser && (m.thinking || m.isStreaming)) {
         const th = document.createElement('div');
