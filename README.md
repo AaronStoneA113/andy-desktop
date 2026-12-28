@@ -8,7 +8,8 @@ A standalone Flutter desktop client for Antigravity (`agy acp --stdio`) with an 
 - **In-App Workspace Switcher & Creator**: Click the top-bar folder pill to switch between existing workspaces, browse folders, or create a new project folder without leaving the app.
 - **Built-in Setup Pipeline (`/setup`)**: Interactive GUI wizard on first launch explaining each optional module (Askpass, FreeLLMAPI, Ollama, Tailscale Remote, Workspace Memory) with one-click presets (`Core Only` or `Full Stack`).
 - **Inline Sudo Bridge (`andy-askpass`)**: Prompts for admin passwords inside the app and clears `sudo` credentials (`sudo -k`) on exit.
-- **Quota & Offline Fallback**: Automatically falls back to local FreeLLMAPI (`127.0.0.1:3001`) or Ollama (`127.0.0.1:11434`) when quota limits hit.
+- **Quota & Offline Fallback**: Automatically falls back to local FreeLLMAPI (`127.0.0.1:3001`) or Ollama (`127.0.0.1:11434`) when quota limits hit, with exact SSE/NDJSON usage parsing (`stream_options.include_usage` and Ollama `eval_count`) plus a char-based fallback estimate.
+- **Built-in Web Context & Usage Commands**: Use `/web <query>` to search, `/fetch <url>` to read a page safely (with SSRF guard), and `/usage` to view local daily token counts (30-day retention). The top bar also shows live context window `%` with a token breakdown tooltip.
 - **Mobile Remote Web UI**: Optional WebSocket + HTTP remote on port `47832` (auto-binds Tailscale when available).
 
 ## Quick Start (Linux)
