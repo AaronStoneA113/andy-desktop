@@ -416,7 +416,7 @@ class AndyMarkdownView extends StatelessWidget {
       candidate = candidate.substring(7);
     }
     if (candidate.startsWith('~/')) {
-      final home = Platform.environment['HOME'] ?? '';
+      final home = AppConfig.homeDir;
       if (home.isNotEmpty) {
         candidate = '$home${candidate.substring(1)}';
       }

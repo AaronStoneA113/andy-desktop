@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
@@ -275,16 +276,22 @@ class AndyTopBarState extends State<AndyTopBar>
         ? 'Auto (${ctrl.lastRoutedSummary})'
         : ctrl.selectedModel.label;
 
+    final useCustomWindowControls =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.linux;
+
     return Stack(
       clipBehavior: Clip.none,
       children: [
         GestureDetector(
           behavior: HitTestBehavior.translucent,
-          onPanStart: (_) => _startWindowDrag(),
-          onDoubleTap: _toggleMaximizeWindow,
+          onPanStart: useCustomWindowControls ? (_) => _startWindowDrag() : null,
+          onDoubleTap: useCustomWindowControls ? _toggleMaximizeWindow : null,
           child: Container(
             height: 48,
-            padding: const EdgeInsets.only(left: 16, right: 6),
+            padding: EdgeInsets.only(
+              left: 16,
+              right: useCustomWindowControls ? 6 : 12,
+            ),
             decoration: const BoxDecoration(
               color: AndyColors.bgSurface,
               border: Border(
@@ -474,32 +481,34 @@ class AndyTopBarState extends State<AndyTopBar>
                     isPrimary: true,
                     onTap: ctrl.isConnecting ? null : () => ctrl.newChat(),
                   ),
-                  const SizedBox(width: 8),
-                  Container(
-                    width: 1,
-                    height: 18,
-                    color: AndyColors.border,
-                  ),
-                  const SizedBox(width: 4),
-                  _WindowControlButton(
-                    tooltip: 'Minimize',
-                    icon: Icons.remove_rounded,
-                    onTap: _minimizeWindow,
-                  ),
-                  _WindowControlButton(
-                    tooltip: _isMaximized ? 'Restore' : 'Maximize',
-                    icon: _isMaximized
-                        ? Icons.filter_none_rounded
-                        : Icons.crop_square_rounded,
-                    iconSize: _isMaximized ? 11.5 : 13.5,
-                    onTap: _toggleMaximizeWindow,
-                  ),
-                  _WindowControlButton(
-                    tooltip: 'Close',
-                    icon: Icons.close_rounded,
-                    isClose: true,
-                    onTap: _closeWindow,
-                  ),
+                  if (useCustomWindowControls) ...[
+                    const SizedBox(width: 8),
+                    Container(
+                      width: 1,
+                      height: 18,
+                      color: AndyColors.border,
+                    ),
+                    const SizedBox(width: 4),
+                    _WindowControlButton(
+                      tooltip: 'Minimize',
+                      icon: Icons.remove_rounded,
+                      onTap: _minimizeWindow,
+                    ),
+                    _WindowControlButton(
+                      tooltip: _isMaximized ? 'Restore' : 'Maximize',
+                      icon: _isMaximized
+                          ? Icons.filter_none_rounded
+                          : Icons.crop_square_rounded,
+                      iconSize: _isMaximized ? 11.5 : 13.5,
+                      onTap: _toggleMaximizeWindow,
+                    ),
+                    _WindowControlButton(
+                      tooltip: 'Close',
+                      icon: Icons.close_rounded,
+                      isClose: true,
+                      onTap: _closeWindow,
+                    ),
+                  ],
                 ],
               ),
             ],

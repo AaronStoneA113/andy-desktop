@@ -102,9 +102,11 @@ class RemoteWebServer {
     final generated = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
     await file.parent.create(recursive: true);
     await file.writeAsString(generated);
-    try {
-      await Process.run('chmod', ['600', file.path]);
-    } catch (_) {}
+    if (!Platform.isWindows) {
+      try {
+        await Process.run('chmod', ['600', file.path]);
+      } catch (_) {}
+    }
     return generated;
   }
 

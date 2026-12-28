@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../models/chat_models.dart';
+import 'app_config.dart';
 
 typedef AcpNotificationHandler = void Function(
   String method,
@@ -49,23 +50,44 @@ class AcpClient {
   String get lastStderr => _recentStderr.isEmpty ? '' : _recentStderr.last;
 
   Future<String> _resolveAgyBinary() async {
-    final home = Platform.environment['HOME'] ?? '';
+    final home = AppConfig.homeDir;
     final candidates = <String>[
-      if (home.isNotEmpty) '$home/.local/bin/agy',
-      '/usr/local/bin/agy',
-      '/usr/bin/agy',
+      if (Platform.isWindows) ...[
+        if (home.isNotEmpty) '$home\\.local\\bin\\agy.exe',
+        if (home.isNotEmpty) '$home\\.local\\bin\\agy.cmd',
+        if ((Platform.environment['LOCALAPPDATA'] ?? '').isNotEmpty)
+          '${Platform.environment['LOCALAPPDATA']}\\Programs\\agy\\agy.exe',
+        if ((Platform.environment['LOCALAPPDATA'] ?? '').isNotEmpty)
+          '${Platform.environment['LOCALAPPDATA']}\\Programs\\Antigravity\\agy.exe',
+      ] else ...[
+        if (home.isNotEmpty) '$home/.local/bin/agy',
+        if (Platform.isMacOS) '/opt/homebrew/bin/agy',
+        '/usr/local/bin/agy',
+        '/usr/bin/agy',
+      ],
     ];
     for (final path in candidates) {
       if (await File(path).exists()) {
         return path;
       }
     }
-    return 'agy';
+    try {
+      final lookup = Platform.isWindows ? 'where' : 'which';
+      final res = await Process.run(lookup, const ['agy']);
+      if (res.exitCode == 0) {
+        final found = (res.stdout as String)
+            .split(RegExp(r'\r?\n'))
+            .map((s) => s.trim())
+            .firstWhere((s) => s.isNotEmpty, orElse: () => '');
+        if (found.isNotEmpty) return found;
+      }
+    } catch (_) {}
+    return Platform.isWindows ? 'agy.exe' : 'agy';
   }
 
   Future<String?> _resolveAskpassBinary() async {
     if (Platform.isWindows) return null;
-    final home = Platform.environment['HOME'] ?? '';
+    final home = AppConfig.homeDir;
     final exeDir = File(Platform.resolvedExecutable).parent.path;
     final candidates = <String>[
       if (home.isNotEmpty) '$home/.local/opt/andy/andy-askpass',
@@ -104,7 +126,7 @@ class AcpClient {
       binary,
       const ['acp', '--stdio'],
       environment: env,
-      runInShell: false,
+      runInShell: Platform.isWindows,
     );
 
     _stdoutSub = _process!.stdout

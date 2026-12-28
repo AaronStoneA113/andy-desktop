@@ -53,15 +53,23 @@ class LocalTools {
 
   static Future<String?> resolveBinary(String name) async {
     final home = AppConfig.homeDir;
+    final names = Platform.isWindows
+        ? <String>['$name.exe', '$name.cmd', name]
+        : <String>[name];
     final candidates = <String>[
-      p.join(home, '.local', 'bin', name),
-      p.join(home, '.cargo', 'bin', name),
-      '/usr/local/bin/$name',
-      '/usr/bin/$name',
+      for (final n in names) ...[
+        p.join(home, '.local', 'bin', n),
+        p.join(home, '.cargo', 'bin', n),
+      ],
+      if (!Platform.isWindows) ...[
+        if (Platform.isMacOS) '/opt/homebrew/bin/$name',
+        '/usr/local/bin/$name',
+        '/usr/bin/$name',
+      ],
     ];
 
     final nvmNodeDir = Directory(p.join(home, '.nvm', 'versions', 'node'));
-    if (await nvmNodeDir.exists()) {
+    if (!Platform.isWindows && await nvmNodeDir.exists()) {
       try {
         final versions = await nvmNodeDir
             .list()
@@ -80,9 +88,13 @@ class LocalTools {
     }
 
     try {
-      final res = await Process.run('which', [name]);
+      final lookup = Platform.isWindows ? 'where' : 'which';
+      final res = await Process.run(lookup, [name]);
       if (res.exitCode == 0) {
-        final found = (res.stdout as String).trim().split('\n').first.trim();
+        final found = (res.stdout as String)
+            .split(RegExp(r'\r?\n'))
+            .map((s) => s.trim())
+            .firstWhere((s) => s.isNotEmpty, orElse: () => '');
         if (found.isNotEmpty) return found;
       }
     } catch (_) {}
@@ -438,10 +450,14 @@ class LocalTools {
   static Future<LocalToolResult> toggleHandyVoice() async {
     final bin = await resolveBinary('handy');
     if (bin == null) {
-      return const LocalToolResult(
+      final hint = Platform.isMacOS
+          ? 'Download the macOS `.dmg` from https://github.com/cjpais/Handy/releases and add `handy` to `PATH`.'
+          : Platform.isWindows
+              ? 'Download the Windows installer from https://github.com/cjpais/Handy/releases and add `handy.exe` to `PATH`.'
+              : 'Download the Linux AppImage from https://github.com/cjpais/Handy/releases into `~/.local/opt/handy/` and symlink `~/.local/bin/handy`.';
+      return LocalToolResult(
         ok: false,
-        output:
-            '`handy` is not installed. Download the Linux AppImage from https://github.com/cjpais/Handy/releases into `~/.local/opt/handy/` and symlink `~/.local/bin/handy`.',
+        output: '`handy` is not installed. $hint',
       );
     }
     try {

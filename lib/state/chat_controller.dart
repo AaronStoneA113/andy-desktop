@@ -124,7 +124,7 @@ class ChatController extends ChangeNotifier {
 
   String get cwd => _cwd;
   String get workspaceLabel {
-    final home = Platform.environment['HOME'] ?? '';
+    final home = AppConfig.homeDir;
     if (home.isNotEmpty && _cwd.startsWith(home)) {
       final rel = _cwd.substring(home.length);
       return rel.isEmpty ? '~' : '~$rel';
@@ -134,7 +134,7 @@ class ChatController extends ChangeNotifier {
 
   String get workspaceFolderName {
     final normalized = p.normalize(_cwd);
-    final home = Platform.environment['HOME'] ?? '';
+    final home = AppConfig.homeDir;
     if (home.isNotEmpty && normalized == p.normalize(home)) return '~';
     final name = p.basename(normalized);
     return name.isEmpty ? normalized : name;
@@ -1839,7 +1839,7 @@ class ChatController extends ChangeNotifier {
   }
 
   void _forgetSudoCredentials() {
-    if (_askpassServer == null) return;
+    if (_askpassServer == null || Platform.isWindows) return;
     try {
       Process.runSync('sudo', const ['-k']);
     } catch (_) {}
@@ -2268,7 +2268,7 @@ class ChatController extends ChangeNotifier {
     final hadAskpass = _askpassServer != null;
     unawaited(_askpassServer?.dispose());
     unawaited(_client.dispose());
-    if (hadAskpass) {
+    if (hadAskpass && !Platform.isWindows) {
       try {
         Process.runSync('sudo', const ['-k']);
       } catch (_) {}

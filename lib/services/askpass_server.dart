@@ -16,7 +16,7 @@ class AskpassServer {
   String? get socketPath => _socketPath;
 
   Future<void> start() async {
-    if (_server != null) return;
+    if (_server != null || Platform.isWindows) return;
     final dir = await Directory.systemTemp.createTemp('andy_askpass_');
     await Process.run('chmod', ['700', dir.path]);
     final sockPath = '${dir.path}/askpass.sock';

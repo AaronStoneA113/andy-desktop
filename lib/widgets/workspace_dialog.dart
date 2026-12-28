@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import '../services/app_config.dart';
 import '../theme/andy_theme.dart';
 
 class WorkspaceDialog extends StatefulWidget {
@@ -204,7 +205,7 @@ class _WorkspaceDialogState extends State<WorkspaceDialog> {
   }
 
   String _shortPath(String full) {
-    final home = Platform.environment['HOME'] ?? '';
+    final home = AppConfig.homeDir;
     if (home.isNotEmpty && full.startsWith(home)) {
       final rel = full.substring(home.length);
       return rel.isEmpty ? '~' : '~$rel';
