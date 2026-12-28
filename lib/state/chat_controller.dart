@@ -12,6 +12,7 @@ import '../services/askpass_server.dart';
 import '../services/chat_history_store.dart';
 import '../services/clipboard_image.dart';
 import '../services/fallback_llm_client.dart';
+import '../services/local_tools.dart';
 import '../services/remote_web_server.dart';
 import '../services/session_state_store.dart';
 import '../services/smart_model_router.dart';
@@ -95,6 +96,9 @@ class ChatController extends ChangeNotifier {
     SlashCommandItem(name: 'fetch', description: 'Fetch text from a public URL'),
     SlashCommandItem(name: 'handoff', description: 'Save session handoff note'),
     SlashCommandItem(name: 'memory', description: 'Inspect workspace memory files'),
+    SlashCommandItem(name: 'rtk', description: 'Compact read, diff, or gain via rtk'),
+    SlashCommandItem(name: 'scan', description: 'Run Skylos static and security scan'),
+    SlashCommandItem(name: 'voice', description: 'Toggle Handy offline voice dictation'),
     SlashCommandItem(name: 'remote', description: 'Show or toggle mobile web remote'),
     SlashCommandItem(name: 'setup', description: 'Open Andy Setup Wizard'),
     SlashCommandItem(name: 'plan', description: 'Plan carefully first'),
@@ -775,8 +779,29 @@ class ChatController extends ChangeNotifier {
       return;
     }
 
-    if (text.toLowerCase() == '/memory') {
-      await _runLocalMemoryList();
+    if (text.toLowerCase() == '/memory' ||
+        text.toLowerCase().startsWith('/memory ')) {
+      final query = text.length > 7 ? text.substring(7).trim() : '';
+      await _runLocalMemoryList(query: query);
+      return;
+    }
+
+    if (text.toLowerCase() == '/rtk' ||
+        text.toLowerCase().startsWith('/rtk ')) {
+      final rawArgs = text.length > 4 ? text.substring(4).trim() : '';
+      await _runLocalRtk(rawArgs);
+      return;
+    }
+
+    if (text.toLowerCase() == '/scan' ||
+        text.toLowerCase().startsWith('/scan ')) {
+      final target = text.length > 5 ? text.substring(5).trim() : '.';
+      await _runLocalScan(target);
+      return;
+    }
+
+    if (text.toLowerCase() == '/voice') {
+      await _runLocalVoiceToggle();
       return;
     }
 
@@ -1190,11 +1215,19 @@ class ChatController extends ChangeNotifier {
 
   Future<void> _runLocalHandoff() async {
     _messages.add(ChatMessage(id: _nextMsgId(), isUser: true, text: '/handoff'));
-    final gitRes = await Process.run('git', [
-      'status',
-      '--short',
-    ], workingDirectory: _cwd);
-    final filesTouched = (gitRes.stdout as String).trim();
+    final rtkBin = await LocalTools.resolveBinary('rtk');
+    final gitRes = rtkBin != null
+        ? await Process.run(
+            rtkBin,
+            ['git', 'status', '--short'],
+            workingDirectory: _cwd,
+          )
+        : await Process.run(
+            'git',
+            ['status', '--short'],
+            workingDirectory: _cwd,
+          );
+    final filesTouched = LocalTools.stripAnsi(gitRes.stdout as String).trim();
     final recentUser = _messages
         .where((m) => m.isUser && m.text != '/handoff')
         .map((m) => '- ${m.text.replaceAll('\n', ' ')}')
@@ -1281,6 +1314,10 @@ class ChatController extends ChangeNotifier {
           .join(', ');
       buf.writeln('- **By backend today:** $parts');
     }
+    final burn = await LocalTools.runCodeburnToday();
+    if (burn.ok) {
+      buf.writeln('- **Antigravity (local logs):** ${burn.output}');
+    }
     buf.writeln('\n*For Antigravity account quota, run `/usage` inside `agy` in a terminal.*');
     _messages.add(
       ChatMessage(id: _nextMsgId(), isUser: false, text: buf.toString()),
@@ -1363,43 +1400,129 @@ class ChatController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _runLocalMemoryList() async {
-    _messages.add(ChatMessage(id: _nextMsgId(), isUser: true, text: '/memory'));
+  Future<void> _runLocalMemoryList({String query = ''}) async {
+    final userCmd = query.isEmpty ? '/memory' : '/memory $query';
+    _messages.add(ChatMessage(id: _nextMsgId(), isUser: true, text: userCmd));
+    final buf = StringBuffer();
     final memDir = Directory(p.join(_cwd, 'memory'));
     if (!await memDir.exists()) {
-      _messages.add(
-        ChatMessage(
-          id: _nextMsgId(),
-          isUser: false,
-          text: 'No `memory/` directory found in `$_cwd`.',
-        ),
-      );
-      notifyListeners();
-      return;
+      buf.writeln('No `memory/` directory found in `$_cwd`.');
+    } else {
+      final files = await memDir
+          .list()
+          .where((e) => e is File && e.path.endsWith('.md'))
+          .cast<File>()
+          .toList();
+      files.sort((a, b) => a.path.compareTo(b.path));
+      if (query.isEmpty) {
+        if (files.isEmpty) {
+          buf.writeln('No `.md` files in `memory/`.');
+        } else {
+          buf.writeln('**Workspace Memory Files:**');
+          for (final f in files) {
+            final name = p.basename(f.path);
+            final kb = (f.lengthSync() / 1024).toStringAsFixed(1);
+            buf.writeln('- `$name` ($kb KB)');
+          }
+        }
+      } else {
+        final needle = query.toLowerCase();
+        final hits = <String>[];
+        for (final f in files) {
+          try {
+            final lines = await f.readAsLines();
+            final name = p.basename(f.path);
+            for (var i = 0; i < lines.length; i++) {
+              if (lines[i].toLowerCase().contains(needle)) {
+                hits.add('- `$name:${i + 1}` ${lines[i].trim()}');
+                if (hits.length >= 20) break;
+              }
+            }
+          } catch (_) {}
+          if (hits.length >= 20) break;
+        }
+        buf.writeln(
+          hits.isEmpty
+              ? 'No workspace `memory/*.md` matches for `$query`.'
+              : '**Workspace Memory Matches for `$query`:**\n${hits.join('\n')}',
+        );
+      }
     }
 
-    final files = await memDir
-        .list()
-        .where((e) => e is File && e.path.endsWith('.md'))
-        .cast<File>()
-        .toList();
-    files.sort((a, b) => a.path.compareTo(b.path));
-    final lines = files.map((f) {
-      final name = p.basename(f.path);
-      final kb = (f.lengthSync() / 1024).toStringAsFixed(1);
-      return '- `$name` ($kb KB)';
-    }).join('\n');
+    final aiMem = await LocalTools.checkAiMemory(query: query);
+    buf.writeln('\n**ai-memory:** ${aiMem.ok ? '\n```\n${aiMem.output}\n```' : aiMem.output}');
 
+    _messages.add(
+      ChatMessage(id: _nextMsgId(), isUser: false, text: buf.toString().trim()),
+    );
+    notifyListeners();
+  }
+
+  Future<void> _runLocalRtk(String rawArgs) async {
+    final trimmed = rawArgs.trim();
+    final args = trimmed.isEmpty ? const ['gain'] : LocalTools.splitArgs(trimmed);
+    _messages.add(
+      ChatMessage(
+        id: _nextMsgId(),
+        isUser: true,
+        text: trimmed.isEmpty ? '/rtk' : '/rtk $trimmed',
+      ),
+    );
+    final res = await LocalTools.runRtk(args, cwd: _cwd);
     _messages.add(
       ChatMessage(
         id: _nextMsgId(),
         isUser: false,
-        text: files.isEmpty
-            ? 'No `.md` files in `memory/`.'
-            : '**Workspace Memory Files:**\n$lines',
+        text: res.ok
+            ? '### rtk `${args.join(' ')}`\n```text\n${res.output}\n```'
+            : res.output,
       ),
     );
     notifyListeners();
+  }
+
+  Future<void> _runLocalScan(String rawTarget) async {
+    final target = rawTarget.trim().isEmpty ? '.' : rawTarget.trim();
+    _messages.add(
+      ChatMessage(
+        id: _nextMsgId(),
+        isUser: true,
+        text: target == '.' ? '/scan' : '/scan $target',
+      ),
+    );
+    final assistantMsg = ChatMessage(
+      id: _nextMsgId(),
+      isUser: false,
+      isStreaming: true,
+      thinking: ThinkingState(
+        isLive: true,
+        phaseLabel: 'Running Skylos scan...',
+      ),
+    );
+    _messages.add(assistantMsg);
+    _startBusyState(assistantMsg);
+    notifyListeners();
+
+    final res = await LocalTools.runSkylosScan(target, cwd: _cwd);
+    assistantMsg.text = res.ok
+        ? '### Skylos Scan (`$target`)\n```text\n${res.output}\n```'
+        : '### Skylos Scan (`$target`)\n${res.output}';
+    _finishAssistantTurn(assistantMsg);
+  }
+
+  Future<void> toggleVoice() => _runLocalVoiceToggle();
+
+  Future<void> _runLocalVoiceToggle() async {
+    final res = await LocalTools.toggleHandyVoice();
+    if (!res.ok) {
+      _messages.add(
+        ChatMessage(id: _nextMsgId(), isUser: true, text: '/voice'),
+      );
+      _messages.add(
+        ChatMessage(id: _nextMsgId(), isUser: false, text: res.output),
+      );
+      notifyListeners();
+    }
   }
 
   Future<void> _runLocalDiff() async {
@@ -1414,16 +1537,31 @@ class ChatController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final statusRes = await Process.run('git', [
-        'status',
-        '--short',
-      ], workingDirectory: _cwd);
-      final diffRes = await Process.run('git', [
-        'diff',
-        '--stat',
-      ], workingDirectory: _cwd);
-      final statusOut = (statusRes.stdout as String).trim();
-      final diffOut = (diffRes.stdout as String).trim();
+      final rtkBin = await LocalTools.resolveBinary('rtk');
+      final statusRes = rtkBin != null
+          ? await Process.run(
+              rtkBin,
+              ['git', 'status', '--short'],
+              workingDirectory: _cwd,
+            )
+          : await Process.run(
+              'git',
+              ['status', '--short'],
+              workingDirectory: _cwd,
+            );
+      final diffRes = rtkBin != null
+          ? await Process.run(
+              rtkBin,
+              ['git', 'diff', '--stat'],
+              workingDirectory: _cwd,
+            )
+          : await Process.run(
+              'git',
+              ['diff', '--stat'],
+              workingDirectory: _cwd,
+            );
+      final statusOut = LocalTools.stripAnsi(statusRes.stdout as String).trim();
+      final diffOut = LocalTools.stripAnsi(diffRes.stdout as String).trim();
       if (statusRes.exitCode != 0) {
         assistantMsg.text =
             'No Git repository detected in `$workspaceLabel`.';
@@ -1843,23 +1981,52 @@ class ChatController extends ChangeNotifier {
             )
             .where((c) => c.name.isNotEmpty)
             .toList();
-        if (!parsed.any((c) => c.name == 'diff')) {
-          parsed.insert(
-            0,
-            const SlashCommandItem(
-              name: 'diff',
-              description: 'View workspace changes',
-            ),
-          );
-        }
-        if (!parsed.any((c) => c.name == 'model')) {
-          parsed.insert(
-            0,
-            const SlashCommandItem(
-              name: 'model',
-              description: 'Switch model tier',
-            ),
-          );
+        const localCmds = [
+          SlashCommandItem(
+            name: 'voice',
+            description: 'Toggle Handy offline voice dictation',
+          ),
+          SlashCommandItem(
+            name: 'scan',
+            description: 'Run Skylos static and security scan',
+          ),
+          SlashCommandItem(
+            name: 'rtk',
+            description: 'Compact read, diff, or gain via rtk',
+          ),
+          SlashCommandItem(
+            name: 'memory',
+            description: 'Inspect or search workspace memory',
+          ),
+          SlashCommandItem(
+            name: 'handoff',
+            description: 'Save session handoff note',
+          ),
+          SlashCommandItem(
+            name: 'fetch',
+            description: 'Fetch text from a public URL',
+          ),
+          SlashCommandItem(
+            name: 'web',
+            description: 'Search the web via fallback',
+          ),
+          SlashCommandItem(
+            name: 'usage',
+            description: 'Show context and token usage',
+          ),
+          SlashCommandItem(
+            name: 'model',
+            description: 'Switch model tier',
+          ),
+          SlashCommandItem(
+            name: 'diff',
+            description: 'View workspace changes',
+          ),
+        ];
+        for (final cmd in localCmds) {
+          if (!parsed.any((c) => c.name == cmd.name)) {
+            parsed.insert(0, cmd);
+          }
         }
         _availableCommands = parsed;
         notifyListeners();

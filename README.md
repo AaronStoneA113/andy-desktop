@@ -9,7 +9,8 @@ A standalone Flutter desktop client for Antigravity (`agy acp --stdio`) with an 
 - **Built-in Setup Pipeline (`/setup`)**: Interactive GUI wizard on first launch explaining each optional module (Askpass, FreeLLMAPI, Ollama, Tailscale Remote, Workspace Memory) with one-click presets (`Core Only` or `Full Stack`).
 - **Inline Sudo Bridge (`andy-askpass`)**: Prompts for admin passwords inside the app and clears `sudo` credentials (`sudo -k`) on exit.
 - **Quota & Offline Fallback**: Automatically falls back to local FreeLLMAPI (`127.0.0.1:3001`) or Ollama (`127.0.0.1:11434`) when quota limits hit, with exact SSE/NDJSON usage parsing (`stream_options.include_usage` and Ollama `eval_count`) plus a char-based fallback estimate.
-- **Built-in Web Context & Usage Commands**: Use `/web <query>` to search, `/fetch <url>` to read a page safely (with SSRF guard), and `/usage` to view local daily token counts (30-day retention). The top bar also shows live context window `%` with a token breakdown tooltip.
+- **Built-in Web Context & Usage Commands**: Use `/web <query>` to search, `/fetch <url>` to read a page safely (prefers local `scrapling --ai-targeted` Markdown extraction with an SSRF-guarded Dart HTTP fallback), and `/usage` to view local daily token counts (plus `codeburn` Antigravity stats when installed). The top bar also shows live context window `%` with a token breakdown tooltip.
+- **Optional Local Power Tools**: Auto-detects `rtk` (`/rtk`, compact `/diff` and `/handoff`), `skylos` (`/scan`), `ai-memory` (`/memory [query]`), `codeburn` (`/usage`), `scrapling` (`/fetch`), and `Handy` (`/voice` or mic button) from `~/.local/bin/` and degrades gracefully when not installed.
 - **Mobile Remote Web UI**: Optional WebSocket + HTTP remote on port `47832` (auto-binds Tailscale when available).
 
 ## Quick Start (Linux)

@@ -758,6 +758,10 @@ class AndyComposerState extends State<AndyComposer> {
                                   active: _activePopupKind == 'slash',
                                   onTap: _toggleSlashMenu,
                                 ),
+                                const SizedBox(width: 8),
+                                _VoiceButton(
+                                  onTap: () => unawaited(ctrl.toggleVoice()),
+                                ),
                               ],
                             ),
                             Row(
@@ -1249,6 +1253,49 @@ class _SlashButton extends StatelessWidget {
             style: TextStyle(
               fontSize: 12,
               color: active ? AndyColors.accent : AndyColors.textMuted,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _VoiceButton extends StatefulWidget {
+  const _VoiceButton({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  State<_VoiceButton> createState() => _VoiceButtonState();
+}
+
+class _VoiceButtonState extends State<_VoiceButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: 'Toggle voice dictation (Handy)',
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+            decoration: BoxDecoration(
+              color: _hovered ? AndyColors.accentSoft : Colors.transparent,
+              borderRadius: BorderRadius.circular(7),
+              border: Border.all(
+                color: _hovered ? AndyColors.accent : AndyColors.border,
+              ),
+            ),
+            child: Icon(
+              Icons.mic_none_rounded,
+              size: 16,
+              color: _hovered ? AndyColors.accent : AndyColors.textMuted,
             ),
           ),
         ),

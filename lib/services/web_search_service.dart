@@ -1,6 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
+
+import 'local_tools.dart';
+
 class WebSearchResult {
   const WebSearchResult({
     required this.title,
@@ -14,11 +18,17 @@ class WebSearchResult {
 }
 
 typedef WebGetHandler = Future<String> Function(Uri uri);
+typedef ScraplingFetchHandler = Future<String?> Function(Uri uri);
 
 class WebSearchService {
-  WebSearchService({WebGetHandler? getHandler}) : _getHandler = getHandler;
+  WebSearchService({
+    WebGetHandler? getHandler,
+    ScraplingFetchHandler? scraplingHandler,
+  })  : _getHandler = getHandler,
+        _scraplingHandler = scraplingHandler;
 
   final WebGetHandler? _getHandler;
+  final ScraplingFetchHandler? _scraplingHandler;
 
   static bool isPublicHttpUrl(Uri uri) {
     if (uri.scheme != 'http' && uri.scheme != 'https') return false;
@@ -115,13 +125,43 @@ class WebSearchService {
     return parseDuckDuckGoHtml(html, maxResults: maxResults);
   }
 
+  Future<String?> _fetchWithScrapling(Uri uri) async {
+    final handler = _scraplingHandler;
+    if (handler != null) return handler(uri);
+    if (_getHandler != null) return null;
+    final bin = await LocalTools.resolveBinary('scrapling');
+    if (bin == null) return null;
+    Directory? tmpDir;
+    try {
+      tmpDir = await Directory.systemTemp.createTemp('andy_scrapling_');
+      final outPath = p.join(tmpDir.path, 'page.md');
+      final res = await Process.run(
+        bin,
+        ['extract', 'get', uri.toString(), outPath, '--ai-targeted'],
+      ).timeout(const Duration(seconds: 12));
+      if (res.exitCode != 0) return null;
+      final outFile = File(outPath);
+      if (!await outFile.exists()) return null;
+      final md = (await outFile.readAsString()).trim();
+      return md.isEmpty ? null : md;
+    } catch (_) {
+      return null;
+    } finally {
+      if (tmpDir != null) {
+        try {
+          await tmpDir.delete(recursive: true);
+        } catch (_) {}
+      }
+    }
+  }
+
   Future<String> fetchPageText(String url, {int maxChars = 5000}) async {
     final uri = Uri.tryParse(url.trim());
     if (uri == null || !isPublicHttpUrl(uri)) {
       throw ArgumentError('Only public http/https URLs are supported.');
     }
-    final html = await _get(uri);
-    final text = stripHtml(html);
+    final md = await _fetchWithScrapling(uri);
+    final text = (md != null && md.isNotEmpty) ? md : stripHtml(await _get(uri));
     return text.length > maxChars ? '${text.substring(0, maxChars)}...' : text;
   }
 

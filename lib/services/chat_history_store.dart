@@ -89,6 +89,9 @@ class SmartChatNamer {
           'handoff' => 'Session Handoff',
           'memory' => 'Memory Index',
           'compact' => 'Compact Context',
+          'scan' => 'Skylos Scan',
+          'rtk' => 'RTK Summary',
+          'voice' => 'Voice Dictation',
           _ => '/$cmd Session',
         };
       }
