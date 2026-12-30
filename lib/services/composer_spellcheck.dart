@@ -72,6 +72,112 @@ class AspellSpellCheckService extends SpellCheckService {
   List<String>? suggestionsFor(String word) =>
       _lastSuggestions[word.toLowerCase()];
 
+  /// Checks a single [word] via `/usr/bin/aspell` and returns suggestions if
+  /// misspelled, or `null` if valid/skipped.
+  Future<List<String>?> checkWordSuggestions(String word) async {
+    final lower = word.toLowerCase();
+    if (_lastSuggestions.containsKey(lower)) return _lastSuggestions[lower];
+    if (word.length < 3 ||
+        _camelOrCodeRe.hasMatch(word) ||
+        CustomDictionary.contains(word)) {
+      return null;
+    }
+    _hasAspell ??= File(aspellPath).existsSync();
+    if (!_hasAspell!) return null;
+
+    try {
+      final proc = await Process.start(
+        aspellPath,
+        const ['-a', '--lang=en', '--encoding=utf-8'],
+      );
+      proc.stdin.writeln(word);
+      await proc.stdin.close();
+      final out = await proc.stdout
+          .transform(const SystemEncoding().decoder)
+          .join();
+      await proc.exitCode;
+      for (final line in out.split('\n')) {
+        if (line.startsWith('& ')) {
+          final colon = line.indexOf(':');
+          final suggestions = colon != -1
+              ? line
+                  .substring(colon + 1)
+                  .split(',')
+                  .map((s) => s.trim())
+                  .where((s) => s.isNotEmpty)
+                  .take(4)
+                  .toList()
+              : const <String>[];
+          _lastSuggestions[lower] = suggestions;
+          return suggestions;
+        } else if (line.startsWith('# ')) {
+          _lastSuggestions[lower] = const <String>[];
+          return const <String>[];
+        }
+      }
+      _lastSuggestions.remove(lower);
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Returns a high-confidence autocorrection for a single misspelled [word]
+  /// (including missing-letter / transposed typos like `feautre` -> `feature`),
+  /// or `null` if the word is valid or ambiguous.
+  Future<String?> autoCorrectWord(String word) async {
+    // Only auto-correct lowercase or sentence-cased words (skip proper nouns
+    // mid-sentence like "Abhishek" unless lowercase typo).
+    if (word.length < 3 || _camelOrCodeRe.hasMatch(word)) return null;
+    if (CustomDictionary.contains(word)) return null;
+
+    final suggs = await checkWordSuggestions(word);
+    if (suggs == null || suggs.isEmpty) return null;
+
+    final top = suggs.first;
+    if (top.contains(' ') || top.contains('-')) return null;
+
+    // Require edit distance <= 2 so we don't turn unrelated words into nonsense.
+    final dist = _damerauLevenshtein(word.toLowerCase(), top.toLowerCase());
+    if (dist > 2) return null;
+
+    // If user typed lowercase, keep lowercase unless suggestion is a proper noun
+    // like "I". If user capitalized first letter, preserve capitalization.
+    if (word[0] == word[0].toUpperCase()) {
+      return top[0].toUpperCase() + top.substring(1);
+    }
+    return top.toLowerCase() == top ? top : top.toLowerCase();
+  }
+
+  static int _damerauLevenshtein(String a, String b) {
+    final m = a.length;
+    final n = b.length;
+    final d = List.generate(m + 1, (_) => List<int>.filled(n + 1, 0));
+    for (var i = 0; i <= m; i++) {
+      d[i][0] = i;
+    }
+    for (var j = 0; j <= n; j++) {
+      d[0][j] = j;
+    }
+    for (var i = 1; i <= m; i++) {
+      for (var j = 1; j <= n; j++) {
+        final cost = a[i - 1] == b[j - 1] ? 0 : 1;
+        var val = d[i - 1][j] + 1;
+        if (d[i][j - 1] + 1 < val) val = d[i][j - 1] + 1;
+        if (d[i - 1][j - 1] + cost < val) val = d[i - 1][j - 1] + cost;
+        if (i > 1 &&
+            j > 1 &&
+            a[i - 1] == b[j - 2] &&
+            a[i - 2] == b[j - 1] &&
+            d[i - 2][j - 2] + cost < val) {
+          val = d[i - 2][j - 2] + cost;
+        }
+        d[i][j] = val;
+      }
+    }
+    return d[m][n];
+  }
+
   @override
   Future<List<SuggestionSpan>?> fetchSpellCheckSuggestions(
     Locale locale,

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:desktop_drop/desktop_drop.dart';
+import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
@@ -72,7 +73,6 @@ class _AndyChatScreenState extends State<AndyChatScreen> {
   int _lastMsgCount = 0;
   int _lastContentLen = 0;
   double? _lastViewportHeight;
-  double? _lastMaxScrollExtent;
 
   @override
   void initState() {
@@ -244,7 +244,11 @@ class _AndyChatScreenState extends State<AndyChatScreen> {
     if (!_scrollController.hasClients) return;
     final pos = _scrollController.position;
     final gap = pos.maxScrollExtent - pos.pixels;
-    _isNearBottom = gap < 140;
+    if (gap < 24) {
+      _isNearBottom = true;
+    } else if (gap > 60) {
+      _isNearBottom = false;
+    }
     final shouldShow = gap > 80;
     if (shouldShow != _showScrollBottom && mounted) {
       setState(() => _showScrollBottom = shouldShow);
@@ -305,6 +309,7 @@ class _AndyChatScreenState extends State<AndyChatScreen> {
 
   void _scrollToBottom() {
     if (!_scrollController.hasClients) return;
+    _isNearBottom = true;
     _scrollController.animateTo(
       _scrollController.position.maxScrollExtent,
       duration: const Duration(milliseconds: 220),
@@ -364,25 +369,33 @@ class _AndyChatScreenState extends State<AndyChatScreen> {
                                   controller: _controller,
                                   onSelectStarter: _prefillStarter,
                                 )
-                              : NotificationListener<ScrollMetricsNotification>(
+                              : NotificationListener<ScrollNotification>(
                                   onNotification: (notification) {
-                                    final metrics = notification.metrics;
-                                    final changed =
-                                        metrics.viewportDimension !=
-                                            _lastViewportHeight ||
-                                        metrics.maxScrollExtent !=
-                                            _lastMaxScrollExtent;
-                                    _lastViewportHeight =
-                                        metrics.viewportDimension;
-                                    _lastMaxScrollExtent =
-                                        metrics.maxScrollExtent;
-                                    if (changed &&
-                                        _isNearBottom &&
-                                        (metrics.maxScrollExtent -
-                                                    metrics.pixels)
-                                                .abs() >
-                                            1) {
-                                      _jumpToBottomSettled(2);
+                                    if (notification is UserScrollNotification &&
+                                        notification.direction ==
+                                            ScrollDirection.forward) {
+                                      _isNearBottom = false;
+                                    } else if (notification
+                                            is ScrollUpdateNotification &&
+                                        (notification.scrollDelta ?? 0) < -1) {
+                                      _isNearBottom = false;
+                                    } else if (notification
+                                        is ScrollMetricsNotification) {
+                                      final metrics = notification.metrics;
+                                      final viewportChanged =
+                                          _lastViewportHeight != null &&
+                                          metrics.viewportDimension !=
+                                              _lastViewportHeight;
+                                      _lastViewportHeight =
+                                          metrics.viewportDimension;
+                                      if (viewportChanged &&
+                                          _isNearBottom &&
+                                          (metrics.maxScrollExtent -
+                                                      metrics.pixels)
+                                                  .abs() >
+                                              1) {
+                                        _jumpToBottomSettled(2);
+                                      }
                                     }
                                     return false;
                                   },

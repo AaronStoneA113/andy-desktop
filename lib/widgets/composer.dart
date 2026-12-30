@@ -49,6 +49,11 @@ class AndyComposerState extends State<AndyComposer> {
   int _historyCursor = -1;
   String _draftBeforeHistory = '';
   final Map<String, bool> _attachmentExistsCache = {};
+  ({String word, TextRange range, List<String> suggestions})? _activeSpelling;
+  int _spellCheckTicket = 0;
+  int _autoCorrectTicket = 0;
+  String _lastAutoCheckedText = '';
+  Timer? _selectionSpellTimer;
 
   bool _cachedImageExists(AttachmentItem item) {
     if (!item.isImage || item.path.isEmpty) return false;
@@ -213,10 +218,100 @@ class AndyComposerState extends State<AndyComposer> {
     } else if (_activePopupKind == 'atfile') {
       _closePopup();
     }
+
+    _selectionSpellTimer?.cancel();
+    final tok = text.trimLeft().startsWith('/')
+        ? null
+        : CustomDictionary.wordAt(text, selOffset);
+    if (tok == null || tok.word.length < 3) {
+      if (_activeSpelling != null && mounted) {
+        setState(() => _activeSpelling = null);
+      }
+    } else {
+      final cached = _spellCheckService.suggestionsFor(tok.word);
+      if (cached != null) {
+        if (mounted &&
+            (_activeSpelling?.word != tok.word ||
+                _activeSpelling?.range != tok.range)) {
+          setState(() {
+            _activeSpelling = (
+              word: tok.word,
+              range: tok.range,
+              suggestions: cached,
+            );
+          });
+        }
+      } else {
+        // Debounce checking the word under cursor/selection so fast typing
+        // doesn't flicker before a word is finished.
+        final ticket = ++_spellCheckTicket;
+        _selectionSpellTimer = Timer(const Duration(milliseconds: 220), () {
+          unawaited(_resolveActiveSpelling(ticket, tok));
+        });
+      }
+    }
+  }
+
+  Future<void> _resolveActiveSpelling(
+    int ticket,
+    ({String word, TextRange range}) tok,
+  ) async {
+    final suggs = await _spellCheckService.checkWordSuggestions(tok.word);
+    if (!mounted || ticket != _spellCheckTicket) return;
+    final cur = _textController.value;
+    final curTok = CustomDictionary.wordAt(
+      cur.text,
+      cur.selection.isValid ? cur.selection.baseOffset : -1,
+    );
+    if (curTok == null ||
+        curTok.word != tok.word ||
+        curTok.range != tok.range) {
+      return;
+    }
+    if (suggs == null) {
+      if (_activeSpelling != null) setState(() => _activeSpelling = null);
+    } else {
+      setState(() {
+        _activeSpelling = (
+          word: tok.word,
+          range: tok.range,
+          suggestions: suggs,
+        );
+      });
+    }
+  }
+
+  Future<void> _maybeAsyncAutoCorrect(
+    String snapshotText,
+    int wordStart,
+    int wordEnd,
+    String word,
+  ) async {
+    final ticket = ++_autoCorrectTicket;
+    final corrected = await _spellCheckService.autoCorrectWord(word);
+    if (!mounted || ticket != _autoCorrectTicket || corrected == null) return;
+
+    final cur = _textController.value;
+    if (cur.text != snapshotText || !cur.selection.isCollapsed) return;
+    if (wordEnd > cur.text.length ||
+        cur.text.substring(wordStart, wordEnd) != word) {
+      return;
+    }
+
+    final newText = cur.text.replaceRange(wordStart, wordEnd, corrected);
+    final delta = corrected.length - word.length;
+    _lastAutoCheckedText = newText;
+    _textController.value = TextEditingValue(
+      text: newText,
+      selection: TextSelection.collapsed(
+        offset: (cur.selection.baseOffset + delta).clamp(0, newText.length),
+      ),
+    );
   }
 
   @override
   void dispose() {
+    _selectionSpellTimer?.cancel();
     _closePopup();
     _textController.removeListener(_onTextChanged);
     _inputFocusNode.removeListener(_onFocusChanged);
@@ -687,6 +782,124 @@ class AndyComposerState extends State<AndyComposer> {
                             ],
                           ),
                         ),
+                      if (_activeSpelling != null)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AndyColors.bgApp,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: AndyColors.border),
+                            ),
+                            child: Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                for (final s in _activeSpelling!.suggestions)
+                                  InkWell(
+                                    onTap: () {
+                                      final sp = _activeSpelling!;
+                                      final text = _textController.text;
+                                      if (sp.range.end <= text.length) {
+                                        final next = text.replaceRange(
+                                          sp.range.start,
+                                          sp.range.end,
+                                          s,
+                                        );
+                                        _textController.value =
+                                            TextEditingValue(
+                                          text: next,
+                                          selection: TextSelection.collapsed(
+                                            offset: (sp.range.start + s.length)
+                                                .toInt(),
+                                          ),
+                                        );
+                                      }
+                                      setState(() => _activeSpelling = null);
+                                    },
+                                    borderRadius: BorderRadius.circular(5),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 3,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: AndyColors.accent
+                                            .withValues(alpha: 0.14),
+                                        borderRadius: BorderRadius.circular(5),
+                                        border: Border.all(
+                                          color: AndyColors.accent
+                                              .withValues(alpha: 0.4),
+                                        ),
+                                      ),
+                                      child: Text(
+                                        s,
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: AndyColors.accent,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                InkWell(
+                                  onTap: () async {
+                                    final sp = _activeSpelling;
+                                    if (sp == null) return;
+                                    await CustomDictionary.add(sp.word);
+                                    if (!mounted) return;
+                                    setState(() => _activeSpelling = null);
+                                    final cur = _textController.value;
+                                    _textController.value = cur.copyWith(
+                                      text: '${cur.text} ',
+                                    );
+                                    _textController.value = cur;
+                                  },
+                                  borderRadius: BorderRadius.circular(5),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: AndyColors.bgSurface,
+                                      borderRadius: BorderRadius.circular(5),
+                                      border: Border.all(
+                                        color: AndyColors.border,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      '+ Add "${_activeSpelling!.word}"',
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w500,
+                                        color: AndyColors.textMuted,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                InkWell(
+                                  onTap: () =>
+                                      setState(() => _activeSpelling = null),
+                                  borderRadius: BorderRadius.circular(4),
+                                  child: const Padding(
+                                    padding: EdgeInsets.all(2),
+                                    child: Icon(
+                                      Icons.close,
+                                      size: 13,
+                                      color: AndyColors.textDim,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -777,10 +990,37 @@ class AndyComposerState extends State<AndyComposer> {
                                   sel.baseOffset,
                                 );
                                 if (res != null) {
+                                  _lastAutoCheckedText = res.text;
                                   _textController.value = TextEditingValue(
                                     text: res.text,
                                     selection: TextSelection.collapsed(
                                       offset: res.cursorOffset,
+                                    ),
+                                  );
+                                  return;
+                                }
+                                if (value == _lastAutoCheckedText ||
+                                    value.trimLeft().startsWith('/')) {
+                                  return;
+                                }
+                                final prefix =
+                                    value.substring(0, sel.baseOffset);
+                                if ('`'.allMatches(prefix).length.isOdd) return;
+                                final m = RegExp(
+                                  r'(^|[\s(\[>])([A-Za-z]{3,})([\s.,!?;:])$',
+                                ).firstMatch(prefix);
+                                if (m != null) {
+                                  final lead = m.group(1)!;
+                                  final word = m.group(2)!;
+                                  if (lead == '/' || lead == '_') return;
+                                  final wStart = m.start + lead.length;
+                                  final wEnd = wStart + word.length;
+                                  unawaited(
+                                    _maybeAsyncAutoCorrect(
+                                      value,
+                                      wStart,
+                                      wEnd,
+                                      word,
                                     ),
                                   );
                                 }
