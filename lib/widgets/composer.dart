@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../models/chat_models.dart';
+import '../services/composer_spellcheck.dart';
 import '../state/chat_controller.dart';
 import '../theme/andy_theme.dart';
 import 'brand_icons.dart';
@@ -31,6 +32,7 @@ class AndyComposer extends StatefulWidget {
 }
 
 class AndyComposerState extends State<AndyComposer> {
+  final AspellSpellCheckService _spellCheckService = AspellSpellCheckService();
   late final TextEditingController _textController;
   late final bool _ownsTextController;
   late final FocusNode _inputFocusNode;
@@ -714,6 +716,75 @@ class AndyComposerState extends State<AndyComposer> {
                               minLines: 2,
                               maxLines: 6,
                               keyboardType: TextInputType.multiline,
+                              spellCheckConfiguration: SpellCheckConfiguration(
+                                spellCheckService: _spellCheckService,
+                              ),
+                              contextMenuBuilder: (context, editableState) {
+                                final val = editableState.textEditingValue;
+                                final tok = CustomDictionary.wordAt(
+                                  val.text,
+                                  val.selection.baseOffset,
+                                );
+                                final suggs = tok != null
+                                    ? _spellCheckService.suggestionsFor(
+                                        tok.word,
+                                      )
+                                    : null;
+                                return _CompactComposerContextMenu(
+                                  anchor: editableState
+                                      .contextMenuAnchors
+                                      .primaryAnchor,
+                                  buttonItems:
+                                      editableState.contextMenuButtonItems,
+                                  flaggedWord: suggs != null ? tok?.word : null,
+                                  suggestions: suggs ?? const [],
+                                  onSelectSuggestion: (replacement) {
+                                    if (tok == null) return;
+                                    final newText = val.text.replaceRange(
+                                      tok.range.start,
+                                      tok.range.end,
+                                      replacement,
+                                    );
+                                    _textController.value = TextEditingValue(
+                                      text: newText,
+                                      selection: TextSelection.collapsed(
+                                        offset: (tok.range.start +
+                                                replacement.length)
+                                            .toInt(),
+                                      ),
+                                    );
+                                    editableState.hideToolbar();
+                                  },
+                                  onAddToDictionary: () async {
+                                    if (tok == null) return;
+                                    await CustomDictionary.add(tok.word);
+                                    editableState.hideToolbar();
+                                    final cur = _textController.value;
+                                    _textController.value = cur.copyWith(
+                                      text: '${cur.text} ',
+                                    );
+                                    _textController.value = cur;
+                                  },
+                                );
+                              },
+                              onChanged: (value) {
+                                final sel = _textController.selection;
+                                if (!sel.isCollapsed || sel.baseOffset < 2) {
+                                  return;
+                                }
+                                final res = ComposerAutoCorrect.apply(
+                                  value,
+                                  sel.baseOffset,
+                                );
+                                if (res != null) {
+                                  _textController.value = TextEditingValue(
+                                    text: res.text,
+                                    selection: TextSelection.collapsed(
+                                      offset: res.cursorOffset,
+                                    ),
+                                  );
+                                }
+                              },
                               style: const TextStyle(
                                 fontSize: 14.5,
                                 height: 1.5,
@@ -1473,6 +1544,106 @@ class _WorkspaceFileDialogState extends State<_WorkspaceFileDialog> {
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CompactComposerContextMenu extends StatelessWidget {
+  const _CompactComposerContextMenu({
+    required this.anchor,
+    required this.buttonItems,
+    required this.flaggedWord,
+    required this.suggestions,
+    required this.onSelectSuggestion,
+    required this.onAddToDictionary,
+  });
+
+  final Offset anchor;
+  final List<ContextMenuButtonItem> buttonItems;
+  final String? flaggedWord;
+  final List<String> suggestions;
+  final ValueChanged<String> onSelectSuggestion;
+  final VoidCallback onAddToDictionary;
+
+  @override
+  Widget build(BuildContext context) {
+    return TextSelectionToolbar(
+      anchorAbove: anchor,
+      anchorBelow: anchor,
+      toolbarBuilder: (context, child) {
+        return Material(
+          color: Colors.transparent,
+          child: Container(
+            constraints: const BoxConstraints(minWidth: 140, maxWidth: 210),
+            decoration: BoxDecoration(
+              color: AndyColors.bgSurface,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: AndyColors.border),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x66000000),
+                  blurRadius: 14,
+                  offset: Offset(0, 6),
+                ),
+              ],
+            ),
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: child,
+          ),
+        );
+      },
+      children: [
+        if (flaggedWord != null) ...[
+          for (final s in suggestions)
+            _ContextMenuRow(
+              label: s,
+              isAccent: true,
+              onTap: () => onSelectSuggestion(s),
+            ),
+          _ContextMenuRow(
+            label: 'Add "$flaggedWord" to dictionary',
+            onTap: onAddToDictionary,
+          ),
+          const Divider(height: 6, thickness: 1, color: AndyColors.border),
+        ],
+        for (final item in buttonItems)
+          _ContextMenuRow(
+            label: AdaptiveTextSelectionToolbar.getButtonLabel(context, item),
+            onTap: item.onPressed ?? () {},
+          ),
+      ],
+    );
+  }
+}
+
+class _ContextMenuRow extends StatelessWidget {
+  const _ContextMenuRow({
+    required this.label,
+    required this.onTap,
+    this.isAccent = false,
+  });
+
+  final String label;
+  final VoidCallback onTap;
+  final bool isAccent;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(6),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+        child: Text(
+          label,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: isAccent ? FontWeight.w600 : FontWeight.w500,
+            color: isAccent ? AndyColors.accent : AndyColors.textUser,
           ),
         ),
       ),
