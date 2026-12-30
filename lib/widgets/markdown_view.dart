@@ -344,7 +344,6 @@ class AndyMarkdownView extends StatelessWidget {
                     decoration: BoxDecoration(
                       color: AndyColors.bgCode,
                       borderRadius: BorderRadius.circular(5),
-                      border: Border.all(color: AndyColors.border),
                     ),
                     child: Text(
                       code,

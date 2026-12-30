@@ -71,6 +71,8 @@ class _AndyChatScreenState extends State<AndyChatScreen> {
   bool _isNearBottom = true;
   int _lastMsgCount = 0;
   int _lastContentLen = 0;
+  double? _lastViewportHeight;
+  double? _lastMaxScrollExtent;
 
   @override
   void initState() {
@@ -355,15 +357,62 @@ class _AndyChatScreenState extends State<AndyChatScreen> {
                   children: [
                     AndyTopBar(key: _topBarKey, controller: _controller),
                     Expanded(
-                      child: _controller.messages.isEmpty
-                          ? WelcomeScreen(
-                              controller: _controller,
-                              onSelectStarter: _prefillStarter,
-                            )
-                          : ChatMessageList(
-                              controller: _controller,
-                              scrollController: _scrollController,
+                      child: Stack(
+                        children: [
+                          _controller.messages.isEmpty
+                              ? WelcomeScreen(
+                                  controller: _controller,
+                                  onSelectStarter: _prefillStarter,
+                                )
+                              : NotificationListener<ScrollMetricsNotification>(
+                                  onNotification: (notification) {
+                                    final metrics = notification.metrics;
+                                    final changed =
+                                        metrics.viewportDimension !=
+                                            _lastViewportHeight ||
+                                        metrics.maxScrollExtent !=
+                                            _lastMaxScrollExtent;
+                                    _lastViewportHeight =
+                                        metrics.viewportDimension;
+                                    _lastMaxScrollExtent =
+                                        metrics.maxScrollExtent;
+                                    if (changed &&
+                                        _isNearBottom &&
+                                        (metrics.maxScrollExtent -
+                                                    metrics.pixels)
+                                                .abs() >
+                                            1) {
+                                      _jumpToBottomSettled(2);
+                                    }
+                                    return false;
+                                  },
+                                  child: ChatMessageList(
+                                    controller: _controller,
+                                    scrollController: _scrollController,
+                                  ),
+                                ),
+                          Positioned(
+                            right: 24,
+                            bottom: 16,
+                            child: IgnorePointer(
+                              ignoring: !_showScrollBottom,
+                              child: AnimatedOpacity(
+                                opacity: _showScrollBottom ? 1.0 : 0.0,
+                                duration: const Duration(milliseconds: 160),
+                                child: AnimatedSlide(
+                                  offset: _showScrollBottom
+                                      ? Offset.zero
+                                      : const Offset(0, 0.25),
+                                  duration: const Duration(milliseconds: 160),
+                                  child: _ScrollBottomButton(
+                                    onTap: _scrollToBottom,
+                                  ),
+                                ),
+                              ),
                             ),
+                          ),
+                        ],
+                      ),
                     ),
                     AndyComposer(
                       key: _composerKey,
@@ -373,24 +422,6 @@ class _AndyChatScreenState extends State<AndyChatScreen> {
                       inputFocusNode: _composerFocusNode,
                     ),
                   ],
-                ),
-                Positioned(
-                  right: 28,
-                  bottom: 132,
-                  child: IgnorePointer(
-                    ignoring: !_showScrollBottom,
-                    child: AnimatedOpacity(
-                      opacity: _showScrollBottom ? 1.0 : 0.0,
-                      duration: const Duration(milliseconds: 160),
-                      child: AnimatedSlide(
-                        offset: _showScrollBottom
-                            ? Offset.zero
-                            : const Offset(0, 0.25),
-                        duration: const Duration(milliseconds: 160),
-                        child: _ScrollBottomButton(onTap: _scrollToBottom),
-                      ),
-                    ),
-                  ),
                 ),
               ],
             );

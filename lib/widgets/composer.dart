@@ -613,7 +613,7 @@ class AndyComposerState extends State<AndyComposer> {
       ),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 820),
+          constraints: const BoxConstraints(maxWidth: 1160),
           child: CompositedTransformTarget(
             link: _popupLink,
             child: AnimatedContainer(
@@ -1028,7 +1028,7 @@ class _AttachmentChip extends StatelessWidget {
                     ),
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(
-                        maxWidth: 760,
+                        maxWidth: 1080,
                         maxHeight: 620,
                       ),
                       child: Column(

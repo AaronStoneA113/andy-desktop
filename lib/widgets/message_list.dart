@@ -29,7 +29,7 @@ class ChatMessageList extends StatelessWidget {
         final msg = messages[index];
         return Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 820),
+            constraints: const BoxConstraints(maxWidth: 1160),
             child: SizedBox(
               width: double.infinity,
               child: Padding(
