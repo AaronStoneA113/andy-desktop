@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 
 import '../models/chat_models.dart';
 import '../services/composer_spellcheck.dart';
+import '../services/desktop_control.dart';
 import '../state/chat_controller.dart';
 import '../theme/andy_theme.dart';
 import 'brand_icons.dart';
@@ -1073,6 +1074,22 @@ class AndyComposerState extends State<AndyComposer> {
                                 _VoiceButton(
                                   onTap: () => unawaited(ctrl.toggleVoice()),
                                 ),
+                                const SizedBox(width: 8),
+                                _ScreenCaptureButton(
+                                  onTap: () async {
+                                    final path =
+                                        await DesktopControl.captureScreen();
+                                    if (path != null) {
+                                      ctrl.addAttachment(
+                                        AttachmentItem(
+                                          category: AttachmentCategory.img,
+                                          name: p.basename(path),
+                                          path: path,
+                                        ),
+                                      );
+                                    }
+                                  },
+                                ),
                               ],
                             ),
                             Row(
@@ -1884,6 +1901,54 @@ class _ContextMenuRow extends StatelessWidget {
             fontSize: 12.5,
             fontWeight: isAccent ? FontWeight.w600 : FontWeight.w500,
             color: isAccent ? AndyColors.accent : AndyColors.textUser,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ScreenCaptureButton extends StatefulWidget {
+  const _ScreenCaptureButton({required this.onTap});
+  final VoidCallback onTap;
+
+  @override
+  State<_ScreenCaptureButton> createState() => _ScreenCaptureButtonState();
+}
+
+class _ScreenCaptureButtonState extends State<_ScreenCaptureButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: 'Capture Screen',
+      decoration: BoxDecoration(
+        color: AndyColors.bgSurface,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: AndyColors.border),
+      ),
+      textStyle: const TextStyle(color: AndyColors.textUser, fontSize: 11),
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: Container(
+            padding: const EdgeInsets.all(6),
+            decoration: BoxDecoration(
+              color: _hovered ? AndyColors.bgUser : AndyColors.bgApp,
+              borderRadius: BorderRadius.circular(7),
+              border: Border.all(
+                color: _hovered ? AndyColors.accentBorder : AndyColors.border,
+              ),
+            ),
+            child: Icon(
+              Icons.screenshot_monitor_rounded,
+              size: 15,
+              color: _hovered ? AndyColors.textUser : AndyColors.textMuted,
+            ),
           ),
         ),
       ),

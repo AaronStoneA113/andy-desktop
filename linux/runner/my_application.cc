@@ -11,7 +11,81 @@ struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
   GtkWindow* window;
+  gint saved_w;
+  gint saved_h;
+  gint saved_x;
+  gint saved_y;
+  gboolean was_maximized;
+  guint anim_timer_id;
+  gint64 anim_start_us;
+  gint anim_duration_ms;
+  gint anim_from_x;
+  gint anim_from_y;
+  gint anim_from_w;
+  gint anim_from_h;
+  gint anim_to_x;
+  gint anim_to_y;
+  gint anim_to_w;
+  gint anim_to_h;
+  gboolean anim_maximize_end;
 };
+
+static void stop_window_anim(MyApplication* self) {
+  if (self->anim_timer_id != 0) {
+    g_source_remove(self->anim_timer_id);
+    self->anim_timer_id = 0;
+  }
+}
+
+static gboolean window_anim_tick_cb(gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  if (self->window == nullptr || !GTK_IS_WIDGET(self->window)) {
+    self->anim_timer_id = 0;
+    return G_SOURCE_REMOVE;
+  }
+  gint64 elapsed_ms = (g_get_monotonic_time() - self->anim_start_us) / 1000;
+  double p = self->anim_duration_ms > 0
+      ? (double)elapsed_ms / (double)self->anim_duration_ms
+      : 1.0;
+  if (p >= 1.0) p = 1.0;
+  double inv = 1.0 - p;
+  double t = 1.0 - (inv * inv * inv);
+
+  gint x = (gint)(self->anim_from_x + (self->anim_to_x - self->anim_from_x) * t + 0.5);
+  gint y = (gint)(self->anim_from_y + (self->anim_to_y - self->anim_from_y) * t + 0.5);
+  gint w = (gint)(self->anim_from_w + (self->anim_to_w - self->anim_from_w) * t + 0.5);
+  gint h = (gint)(self->anim_from_h + (self->anim_to_h - self->anim_from_h) * t + 0.5);
+
+  gtk_window_move(self->window, x, y);
+  gtk_window_resize(self->window, w, h);
+
+  if (p >= 1.0) {
+    self->anim_timer_id = 0;
+    if (self->anim_maximize_end) {
+      gtk_window_maximize(self->window);
+    }
+    return G_SOURCE_REMOVE;
+  }
+  return G_SOURCE_CONTINUE;
+}
+
+static void animate_window_geometry(MyApplication* self,
+                                    gint to_x, gint to_y,
+                                    gint to_w, gint to_h,
+                                    gint duration_ms,
+                                    gboolean maximize_end) {
+  stop_window_anim(self);
+  gtk_window_get_position(self->window, &self->anim_from_x, &self->anim_from_y);
+  gtk_window_get_size(self->window, &self->anim_from_w, &self->anim_from_h);
+  self->anim_to_x = to_x;
+  self->anim_to_y = to_y;
+  self->anim_to_w = to_w;
+  self->anim_to_h = to_h;
+  self->anim_duration_ms = duration_ms;
+  self->anim_maximize_end = maximize_end;
+  self->anim_start_us = g_get_monotonic_time();
+  self->anim_timer_id = g_timeout_add(16, window_anim_tick_cb, self);
+}
 
 static void window_method_call_cb(FlMethodChannel* channel,
                                   FlMethodCall* method_call,
@@ -52,6 +126,38 @@ static void window_method_call_cb(FlMethodChannel* channel,
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
   } else if (g_strcmp0(method, "close") == 0) {
     gtk_window_close(window);
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  } else if (g_strcmp0(method, "setMiniOverlay") == 0) {
+    FlValue* args = fl_method_call_get_args(method_call);
+    gboolean enabled = (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_BOOL)
+        ? fl_value_get_bool(args)
+        : FALSE;
+    if (enabled) {
+      self->was_maximized = gtk_window_is_maximized(window);
+      gtk_window_get_size(window, &self->saved_w, &self->saved_h);
+      gtk_window_get_position(window, &self->saved_x, &self->saved_y);
+      if (self->was_maximized) {
+        gtk_window_unmaximize(window);
+      }
+      gtk_window_set_keep_above(window, TRUE);
+      gtk_widget_set_opacity(GTK_WIDGET(window), 0.88);
+      animate_window_geometry(self, self->saved_x, self->saved_y, 480, 260, 180, FALSE);
+    } else {
+      gtk_window_set_keep_above(window, FALSE);
+      gtk_widget_set_opacity(GTK_WIDGET(window), 1.0);
+      gint w = self->saved_w > 500 ? self->saved_w : 1100;
+      gint h = self->saved_h > 300 ? self->saved_h : 760;
+      animate_window_geometry(self, self->saved_x, self->saved_y, w, h, 180, self->was_maximized);
+    }
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  } else if (g_strcmp0(method, "setOverlayOpacity") == 0) {
+    FlValue* args = fl_method_call_get_args(method_call);
+    double op = (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_FLOAT)
+        ? fl_value_get_float(args)
+        : 0.88;
+    if (op < 0.35) op = 0.35;
+    if (op > 1.0) op = 1.0;
+    gtk_widget_set_opacity(GTK_WIDGET(window), op);
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
   } else {
     response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
@@ -162,6 +268,7 @@ static void my_application_shutdown(GApplication* application) {
 // Implements GObject::dispose.
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
+  stop_window_anim(self);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
 }

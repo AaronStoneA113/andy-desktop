@@ -13,9 +13,14 @@ import 'setup_wizard.dart';
 import 'workspace_dialog.dart';
 
 class AndyTopBar extends StatefulWidget {
-  const AndyTopBar({super.key, required this.controller});
+  const AndyTopBar({
+    super.key,
+    required this.controller,
+    this.onToggleMiniOverlay,
+  });
 
   final ChatController controller;
+  final VoidCallback? onToggleMiniOverlay;
 
   @override
   State<AndyTopBar> createState() => AndyTopBarState();
@@ -455,6 +460,29 @@ class AndyTopBarState extends State<AndyTopBar>
                       ),
                     ),
                   ),
+                  if (widget.onToggleMiniOverlay != null) ...[
+                    const SizedBox(width: 9),
+                    Tooltip(
+                      message: 'Floating Mini Overlay',
+                      decoration: BoxDecoration(
+                        color: AndyColors.bgSurface,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: AndyColors.border),
+                      ),
+                      textStyle: const TextStyle(
+                        color: AndyColors.textUser,
+                        fontSize: 11,
+                      ),
+                      child: _HoverPillButton(
+                        onTap: widget.onToggleMiniOverlay!,
+                        child: const Icon(
+                          Icons.picture_in_picture_alt_rounded,
+                          size: 14.5,
+                          color: AndyColors.textMuted,
+                        ),
+                      ),
+                    ),
+                  ],
                   const SizedBox(width: 9),
                   CompositedTransformTarget(
                     link: _remoteLink,
